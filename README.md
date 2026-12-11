@@ -50,6 +50,17 @@ flutter build apk --release
 
 Zbudowany plik APK trafi do `build/app/outputs/flutter-apk/app-release.apk`.
 
+## Wydawanie nowej wersji (GitHub Release)
+
+W repozytorium skonfigurowano workflow [`.github/workflows/release.yml`](.github/workflows/release.yml):
+- Wypchnięcie tagu zaczynającego się od `v` automatycznie uruchamia testy, buduje APK (`arm64-v8a` i `universal`) oraz publikuje **GitHub Release** z sumami `SHA256SUMS.txt`:
+  ```bash
+  git tag v1.0.0
+  git push origin v1.0.0
+  ```
+- Wydanie można też uruchomić ręcznie z zakładki **Actions → Release Android APK → Run workflow**.
+- Opcjonalnie możesz dodać w *Settings → Secrets → Actions* sekrety `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, aby wydania były podpisywane własnym kluczem release.
+
 ## Licencja
 
 Projekt udostępniony na licencji [MIT](LICENSE).
