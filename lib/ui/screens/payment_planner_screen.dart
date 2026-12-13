@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../data/promo_product_catalog.dart';
+import '../../models/gift_card.dart';
 import '../../services/card_optimizer.dart';
 import '../../services/zabka_html_parser.dart';
 import '../../state/wallet_controller.dart';
@@ -21,7 +23,12 @@ class PaymentPlannerScreen extends StatefulWidget {
 }
 
 class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
-  final _amountCtrl = TextEditingController();
+  static const int _maxTransactions = 4;
+
+  final List<TextEditingController> _amountCtrls = [];
+  final List<FocusNode> _focusNodes = [];
+  int _activeTxIndex = 0;
+
   _CategoryScopeKind _scopeKind = _CategoryScopeKind.all;
   PromoCatalogId? _selectedCatalog;
   String? _selectedDisplayType;
@@ -31,13 +38,103 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
   bool _includeUniversal = true;
 
   @override
+  void initState() {
+    super.initState();
+    final initialCount =
+        widget.controller.plannerTransactionCount.clamp(1, _maxTransactions);
+    for (var i = 0; i < initialCount; i++) {
+      _amountCtrls.add(TextEditingController());
+      _focusNodes.add(FocusNode());
+      _attachFocusListener(i);
+    }
+  }
+
+  @override
   void dispose() {
-    _amountCtrl.dispose();
+    for (final c in _amountCtrls) {
+      c.dispose();
+    }
+    for (final f in _focusNodes) {
+      f.dispose();
+    }
     super.dispose();
   }
 
-  int get _targetGrosze =>
-      ZabkaHtmlParser.parseAmountToGrosze(_amountCtrl.text) ?? 0;
+  void _attachFocusListener(int index) {
+    final node = _focusNodes[index];
+    node.addListener(() {
+      if (node.hasFocus && mounted) {
+        final currentIdx = _focusNodes.indexOf(node);
+        if (currentIdx >= 0 && currentIdx != _activeTxIndex) {
+          setState(() => _activeTxIndex = currentIdx);
+        }
+      }
+    });
+  }
+
+  void _setTransactionCount(int count) {
+    final clamped = count.clamp(1, _maxTransactions);
+    if (clamped == _amountCtrls.length) return;
+    HapticFeedback.selectionClick();
+    widget.controller.setPlannerTransactionCount(clamped);
+    setState(() {
+      while (_amountCtrls.length < clamped) {
+        _amountCtrls.add(TextEditingController());
+        _focusNodes.add(FocusNode());
+        _attachFocusListener(_focusNodes.length - 1);
+      }
+      while (_amountCtrls.length > clamped) {
+        _amountCtrls.removeLast().dispose();
+        _focusNodes.removeLast().dispose();
+      }
+      if (_activeTxIndex >= _amountCtrls.length) {
+        _activeTxIndex = _amountCtrls.length - 1;
+      }
+    });
+  }
+
+  List<int> get _parsedAmountsGrosze => _amountCtrls
+      .map((c) => ZabkaHtmlParser.parseAmountToGrosze(c.text) ?? 0)
+      .toList();
+
+  List<int> get _validTargetAmountsGrosze =>
+      _parsedAmountsGrosze.where((v) => v > 0).toList();
+
+  void _applyAmountToActive(String text) {
+    HapticFeedback.selectionClick();
+    final idx = _activeTxIndex.clamp(0, _amountCtrls.length - 1);
+    setState(() {
+      _amountCtrls[idx].text = text;
+      _amountCtrls[idx].selection = TextSelection.collapsed(
+        offset: text.length,
+      );
+      if (idx + 1 < _amountCtrls.length &&
+          _amountCtrls[idx + 1].text.trim().isEmpty) {
+        _activeTxIndex = idx + 1;
+      }
+    });
+  }
+
+  void _copyFirstToAll() {
+    final firstText = _amountCtrls.first.text.trim();
+    if (firstText.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      for (var i = 1; i < _amountCtrls.length; i++) {
+        _amountCtrls[i].text = firstText;
+      }
+    });
+  }
+
+  void _clearAllAmounts() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      for (final c in _amountCtrls) {
+        c.clear();
+      }
+      _activeTxIndex = 0;
+    });
+  }
 
   Future<void> _pickProductFromCatalog() async {
     final picked = await Navigator.of(context)
@@ -54,10 +151,49 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
       if (picked.item.nominalGrosze != null) {
         final zl = picked.item.nominalGrosze! ~/ 100;
         final gr = picked.item.nominalGrosze! % 100;
-        _amountCtrl.text =
+        final formatted =
             gr == 0 ? '$zl' : '$zl,${gr.toString().padLeft(2, '0')}';
+        final idx = _activeTxIndex.clamp(0, _amountCtrls.length - 1);
+        _amountCtrls[idx].text = formatted;
       }
     });
+  }
+
+  void _openPlanInCheckout(MultiTransactionPlan plan) {
+    final steps = plan.flattenedSteps;
+    if (steps.isEmpty) return;
+    HapticFeedback.lightImpact();
+    final txCount = plan.transactions.length;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CheckoutScreen(
+          controller: widget.controller,
+          initialCards: steps.map((s) => s.card).toList(),
+          title: txCount > 1
+              ? 'Plan: $txCount zakupy (${AppFormatters.grosze(plan.totalTargetGrosze)})'
+              : 'Plan płatności (${AppFormatters.grosze(plan.totalTargetGrosze)})',
+          plannedSteps: steps,
+        ),
+      ),
+    );
+  }
+
+  void _openSingleTxInCheckout(MultiTransactionPlan plan, int txIndex) {
+    final steps = plan.stepsForTransaction(txIndex);
+    if (steps.isEmpty) return;
+    HapticFeedback.lightImpact();
+    final tx = plan.transactions[txIndex];
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CheckoutScreen(
+          controller: widget.controller,
+          initialCards: steps.map((s) => s.card).toList(),
+          title:
+              'Zakup ${txIndex + 1}/${plan.transactions.length} (${AppFormatters.grosze(tx.targetGrosze)})',
+          plannedSteps: steps,
+        ),
+      ),
+    );
   }
 
   @override
@@ -66,8 +202,10 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
       listenable: widget.controller,
       builder: (context, _) {
         final allCards = widget.controller.cards;
+        final activeEligibleAll = CardPaymentOptimizer.filterEligibleCards(
+          allCards: allCards,
+        );
 
-        // Collect distinct display types and custom groups present in active cards.
         final activeTypes = widget.controller.activeCards
             .map((c) => c.displayType)
             .toSet()
@@ -76,9 +214,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
         final customGroups = widget.controller.groups.map((g) => g.name).toList();
 
         final eligible = switch (_scopeKind) {
-          _CategoryScopeKind.all => CardPaymentOptimizer.filterEligibleCards(
-              allCards: allCards,
-            ),
+          _CategoryScopeKind.all => activeEligibleAll,
           _CategoryScopeKind.promoCatalog =>
             CardPaymentOptimizer.filterEligibleCards(
               allCards: allCards,
@@ -105,263 +241,515 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
             ),
         };
 
-        final result = CardPaymentOptimizer.optimize(
+        final parsedAmounts = _parsedAmountsGrosze;
+        final validTargets = _validTargetAmountsGrosze;
+        final totalTargetGrosze =
+            validTargets.fold<int>(0, (acc, v) => acc + v);
+        final txSlots = _amountCtrls.length;
+        final emptySlotNumbers = [
+          for (var i = 0; i < parsedAmounts.length; i++)
+            if (parsedAmounts[i] <= 0) i + 1,
+        ];
+
+        final result = CardPaymentOptimizer.optimizeMultipleTransactions(
           eligibleCards: eligible,
-          targetGrosze: _targetGrosze,
+          targetAmountsGrosze: validTargets,
         );
         final colors = AppColors.of(context);
+        final isWide = MediaQuery.sizeOf(context).width >= 720;
+
+        final controlsSection = _buildControlsColumn(
+          context: context,
+          colors: colors,
+          allCards: allCards,
+          activeEligibleAll: activeEligibleAll,
+          activeTypes: activeTypes,
+          customGroups: customGroups,
+          parsedAmounts: parsedAmounts,
+          validTargets: validTargets,
+          totalTargetGrosze: totalTargetGrosze,
+          txSlots: txSlots,
+          emptySlotNumbers: emptySlotNumbers,
+          result: result,
+        );
+
+        final resultsSection = _buildResultsWidgets(
+          context: context,
+          colors: colors,
+          txSlots: txSlots,
+          validTargets: validTargets,
+          totalTargetGrosze: totalTargetGrosze,
+          result: result,
+        );
 
         return Scaffold(
           appBar: AppBar(
             title: const Text('Dobierz karty do zakupu'),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              // Amount + product picker card
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Text(
-                        'Wpisz kwotę zakupu (limit: max 2 karty / transakcja)',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: _amountCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          labelText: 'Kwota do zapłaty',
-                          hintText: 'np. 50 lub 24,99',
-                          suffixText: 'zł',
-                          prefixIcon: const Icon(Icons.calculate_outlined),
-                          suffixIcon: _amountCtrl.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear),
-                                  onPressed: () {
-                                    _amountCtrl.clear();
-                                    setState(() {});
-                                  },
-                                )
-                              : null,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [20, 25, 30, 40, 50, 70, 100].map((zl) {
-                          return ActionChip(
-                            label: Text('$zl zł'),
-                            onPressed: () {
-                              _amountCtrl.text = '$zl';
-                              setState(() {});
-                            },
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        onPressed: _pickProductFromCatalog,
-                        icon: const Icon(Icons.shopping_bag_outlined),
-                        label: Text(
-                          _selectedProduct != null
-                              ? 'Produkt: ${_selectedProduct!.name}'
-                              : 'Albo wybierz produkt z regulaminu (Steam, Allegro, Milka...)',
-                        ),
-                      ),
-                    ],
-                  ),
+            actions: [
+              if (validTargets.isNotEmpty)
+                IconButton(
+                  tooltip: 'Wyczyść wszystkie kwoty',
+                  icon: const Icon(Icons.backspace_outlined),
+                  onPressed: _clearAllAmounts,
                 ),
-              ),
-              const SizedBox(height: 12),
-
-              // Category filter card
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Kategoria kart',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          ChoiceChip(
-                            label: const Text('Wszystkie aktywne'),
-                            selected: _scopeKind == _CategoryScopeKind.all,
-                            onSelected: (_) => setState(() {
-                              _scopeKind = _CategoryScopeKind.all;
-                              _selectedProduct = null;
-                            }),
-                          ),
-                          for (final cat in PromoCatalogId.values)
-                            ChoiceChip(
-                              label: Text(cat.shortLabel),
-                              selected: _scopeKind ==
-                                      _CategoryScopeKind.promoCatalog &&
-                                  _selectedCatalog == cat,
-                              onSelected: (_) => setState(() {
-                                _scopeKind = _CategoryScopeKind.promoCatalog;
-                                _selectedCatalog = cat;
-                                _selectedProduct = null;
-                              }),
-                            ),
-                          for (final type in activeTypes)
-                            if (type !=
-                                    PromoCatalogId
-                                        .milkaNussbeisserGaming.shortLabel &&
-                                type !=
-                                    PromoCatalogId.sevenDaysGaming.shortLabel)
-                              ChoiceChip(
-                                label: Text(type),
-                                selected: _scopeKind ==
-                                        _CategoryScopeKind.displayType &&
-                                    _selectedDisplayType == type,
-                                onSelected: (_) => setState(() {
-                                  _scopeKind = _CategoryScopeKind.displayType;
-                                  _selectedDisplayType = type;
-                                  _selectedProduct = null;
-                                }),
-                              ),
-                          for (final grp in customGroups)
-                            ChoiceChip(
-                              avatar: const Icon(Icons.folder, size: 16),
-                              label: Text(grp),
-                              selected: _scopeKind ==
-                                      _CategoryScopeKind.customGroup &&
-                                  _selectedCustomGroup == grp,
-                              onSelected: (_) => setState(() {
-                                _scopeKind = _CategoryScopeKind.customGroup;
-                                _selectedCustomGroup = grp;
-                                _selectedProduct = null;
-                              }),
-                            ),
-                        ],
-                      ),
-                      if (_scopeKind != _CategoryScopeKind.all) ...[
-                        const SizedBox(height: 6),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          title: const Text(
-                            'Uwzględnij także zwykłe karty uniwersalne',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                          value: _includeUniversal,
-                          onChanged: (v) =>
-                              setState(() => _includeUniversal = v),
-                        ),
-                      ],
-                      const SizedBox(height: 4),
-                      Text(
-                        'Pasujące karty w portfelu: ${result.eligibleCount} '
-                        '(łączne znane saldo: ${AppFormatters.grosze(result.totalAvailableGrosze)})'
-                        '${result.unknownBalanceCount > 0 ? ' • ${result.unknownBalanceCount} bez sprawdzonego salda' : ''}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.mutedText,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Results section
-              if (_targetGrosze <= 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
-                  child: Center(
-                    child: Text(
-                      'Wpisz kwotę powyżej, aby dobrać najlepsze 1–2 karty i dobić kupony do 0,00 zł.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: colors.mutedText),
-                    ),
-                  ),
-                )
-              else if (result.plans.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(18),
-                    child: Text(
-                      'Brak pasujących kart ze znanym dodatnim saldem w tej kategorii. Odśwież salda swoich kart lub zmień kategorię.',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                )
-              else ...[
-                Text(
-                  'Najlepsze kombinacje (max 2 karty)',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 10),
-                for (var i = 0; i < result.plans.length; i++) ...[
-                  _PlanCard(
-                    rank: i + 1,
-                    plan: result.plans[i],
-                    onOpenInCheckout: () {
-                      final plan = result.plans[i];
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => CheckoutScreen(
-                            controller: widget.controller,
-                            initialCards: plan.orderedCards,
-                            title:
-                                'Plan płatności (${AppFormatters.grosze(plan.targetGrosze)})',
-                            plannedSteps: plan.steps,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                ],
-              ],
             ],
           ),
+          body: isWide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 400,
+                      child: ListView(
+                        padding: const EdgeInsets.all(16),
+                        children: [controlsSection],
+                      ),
+                    ),
+                    VerticalDivider(width: 1, color: colors.border),
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.all(16),
+                        children: resultsSection,
+                      ),
+                    ),
+                  ],
+                )
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                  children: [
+                    controlsSection,
+                    const SizedBox(height: 14),
+                    ...resultsSection,
+                  ],
+                ),
         );
       },
     );
   }
+
+  Widget _buildControlsColumn({
+    required BuildContext context,
+    required AppColors colors,
+    required List<GiftCard> allCards,
+    required List<GiftCard> activeEligibleAll,
+    required List<String> activeTypes,
+    required List<String> customGroups,
+    required List<int> parsedAmounts,
+    required List<int> validTargets,
+    required int totalTargetGrosze,
+    required int txSlots,
+    required List<int> emptySlotNumbers,
+    required MultiTransactionOptimizationResult result,
+  }) {
+    final firstAmountGrosze =
+        parsedAmounts.isNotEmpty ? parsedAmounts.first : 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Transaction count + amount inputs + product picker card
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Liczba zakupów pod rząd (max 2 karty / transakcja)',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 9),
+                SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 1, label: Text('1')),
+                    ButtonSegment(value: 2, label: Text('2')),
+                    ButtonSegment(value: 3, label: Text('3')),
+                    ButtonSegment(value: 4, label: Text('4')),
+                  ],
+                  selected: {txSlots},
+                  onSelectionChanged: (set) => _setTransactionCount(set.first),
+                ),
+                const SizedBox(height: 11),
+                for (var i = 0; i < txSlots; i++) ...[
+                  TextField(
+                    controller: _amountCtrls[i],
+                    focusNode: _focusNodes[i],
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onTap: () {
+                      if (_activeTxIndex != i) {
+                        setState(() => _activeTxIndex = i);
+                      }
+                    },
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: txSlots == 1
+                          ? 'Kwota do zapłaty'
+                          : 'Zakup ${i + 1}${_activeTxIndex == i ? ' (aktywne)' : ''}',
+                      hintText: 'np. 50 lub 24,99',
+                      suffixText: 'zł',
+                      prefixIcon: Icon(
+                        txSlots == 1
+                            ? Icons.calculate_outlined
+                            : switch (i) {
+                                0 => Icons.looks_one_outlined,
+                                1 => Icons.looks_two_outlined,
+                                2 => Icons.looks_3_outlined,
+                                _ => Icons.looks_4_outlined,
+                              },
+                      ),
+                      suffixIcon: _amountCtrls[i].text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                _amountCtrls[i].clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                    ),
+                  ),
+                  if (i < txSlots - 1) const SizedBox(height: 9),
+                ],
+                if (txSlots > 1 && validTargets.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Łącznie (${validTargets.length} ${_txNoun(validTargets.length)}): '
+                          '${AppFormatters.grosze(totalTargetGrosze)}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: colors.accentText,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      if (firstAmountGrosze > 0)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: _copyFirstToAll,
+                          icon: const Icon(Icons.copy_all, size: 16),
+                          label: Text(
+                            'Wszystkie po ${_amountCtrls.first.text.trim()} zł',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (txSlots > 1 &&
+                    validTargets.isNotEmpty &&
+                    emptySlotNumbers.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Uzupełnij też: ${emptySlotNumbers.map((n) => 'Zakup $n').join(', ')}, aby policzyć pełny plan dla wszystkich $txSlots zakupów.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: colors.warningText,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 9),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [20, 25, 30, 40, 50, 70, 100].map((zl) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text('$zl zł'),
+                          onPressed: () => _applyAmountToActive('$zl'),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _pickProductFromCatalog,
+                  icon: const Icon(Icons.shopping_bag_outlined, size: 18),
+                  label: Text(
+                    _selectedProduct != null
+                        ? 'Produkt: ${_selectedProduct!.name}'
+                        : 'Wybierz produkt z regulaminu (Steam, Allegro...)',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // Compact single-line category selector card with live counts
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      'Kategoria kart',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${result.eligibleCount} kart • ${AppFormatters.grosze(result.totalAvailableGrosze)}',
+                        textAlign: TextAlign.right,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: colors.mutedText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 36,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text('Wszystkie (${activeEligibleAll.length})'),
+                          selected: _scopeKind == _CategoryScopeKind.all,
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _scopeKind = _CategoryScopeKind.all;
+                              _selectedProduct = null;
+                            });
+                          },
+                        ),
+                      ),
+                      for (final cat in PromoCatalogId.values)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              '${_shortLabel(cat.shortLabel)} (${activeEligibleAll.where((c) => c.promoCatalog == cat).length})',
+                            ),
+                            selected:
+                                _scopeKind == _CategoryScopeKind.promoCatalog &&
+                                    _selectedCatalog == cat,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                _scopeKind = _CategoryScopeKind.promoCatalog;
+                                _selectedCatalog = cat;
+                                _selectedProduct = null;
+                              });
+                            },
+                          ),
+                        ),
+                      for (final type in activeTypes)
+                        if (type !=
+                                PromoCatalogId
+                                    .milkaNussbeisserGaming.shortLabel &&
+                            type != PromoCatalogId.sevenDaysGaming.shortLabel)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text(
+                                '$type (${activeEligibleAll.where((c) => c.displayType == type).length})',
+                              ),
+                              selected: _scopeKind ==
+                                      _CategoryScopeKind.displayType &&
+                                  _selectedDisplayType == type,
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() {
+                                  _scopeKind = _CategoryScopeKind.displayType;
+                                  _selectedDisplayType = type;
+                                  _selectedProduct = null;
+                                });
+                              },
+                            ),
+                          ),
+                      for (final grp in customGroups)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: const Icon(Icons.folder, size: 15),
+                            label: Text(
+                              '$grp (${activeEligibleAll.where((c) => c.customGroup == grp).length})',
+                            ),
+                            selected:
+                                _scopeKind == _CategoryScopeKind.customGroup &&
+                                    _selectedCustomGroup == grp,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                _scopeKind = _CategoryScopeKind.customGroup;
+                                _selectedCustomGroup = grp;
+                                _selectedProduct = null;
+                              });
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (_scopeKind != _CategoryScopeKind.all) ...[
+                  const SizedBox(height: 4),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Uwzględnij także zwykłe karty uniwersalne',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                    value: _includeUniversal,
+                    onChanged: (v) => setState(() => _includeUniversal = v),
+                  ),
+                ],
+                if (result.unknownBalanceCount > 0) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Uwaga: ${result.unknownBalanceCount} kart bez sprawdzonego salda (pominięte w obliczeniach).',
+                    style: TextStyle(fontSize: 11, color: colors.warningText),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _buildResultsWidgets({
+    required BuildContext context,
+    required AppColors colors,
+    required int txSlots,
+    required List<int> validTargets,
+    required int totalTargetGrosze,
+    required MultiTransactionOptimizationResult result,
+  }) {
+    if (validTargets.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 28),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.calculate_outlined,
+                  size: 44,
+                  color: colors.mutedText.withValues(alpha: 0.6),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  txSlots == 1
+                      ? 'Wpisz kwotę zakupu, aby dobrać najlepsze 1–2 karty i dobić kupony do 0,00 zł.'
+                      : 'Wpisz kwoty dla kolejnych zakupów, aby optymalnie rozłożyć karty (również z ponownym użyciem reszty).',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: colors.mutedText),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ];
+    }
+
+    if (result.plans.isEmpty) {
+      return const [
+        Card(
+          child: Padding(
+            padding: EdgeInsets.all(18),
+            child: Text(
+              'Brak pasujących kart ze znanym dodatnim saldem w tej kategorii. Odśwież salda swoich kart lub zmień kategorię.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      ];
+    }
+
+    return [
+      Text(
+        validTargets.length == 1
+            ? 'Najlepsze kombinacje (max 2 karty)'
+            : 'Najlepsze plany na ${validTargets.length} ${_txNoun(validTargets.length)} '
+                '(${AppFormatters.grosze(totalTargetGrosze)})',
+        style: Theme.of(context)
+            .textTheme
+            .titleMedium
+            ?.copyWith(fontWeight: FontWeight.w800),
+      ),
+      const SizedBox(height: 10),
+      for (var i = 0; i < result.plans.length; i++) ...[
+        _MultiPlanCard(
+          rank: i + 1,
+          plan: result.plans[i],
+          onOpenAllInCheckout: () => _openPlanInCheckout(result.plans[i]),
+          onOpenSingleTxInCheckout: (txIdx) =>
+              _openSingleTxInCheckout(result.plans[i], txIdx),
+        ),
+        const SizedBox(height: 10),
+      ],
+    ];
+  }
+
+  static String _shortLabel(String label) {
+    final idx = label.indexOf(' (');
+    return idx > 0 ? label.substring(0, idx) : label;
+  }
+
+  static String _txNoun(int count) {
+    if (count == 1) return 'zakup';
+    if (count >= 2 && count <= 4) return 'zakupy';
+    return 'zakupów';
+  }
 }
 
-class _PlanCard extends StatelessWidget {
-  const _PlanCard({
+class _MultiPlanCard extends StatelessWidget {
+  const _MultiPlanCard({
     required this.rank,
     required this.plan,
-    required this.onOpenInCheckout,
+    required this.onOpenAllInCheckout,
+    required this.onOpenSingleTxInCheckout,
   });
 
   final int rank;
-  final CardPaymentPlan plan;
-  final VoidCallback onOpenInCheckout;
+  final MultiTransactionPlan plan;
+  final VoidCallback onOpenAllInCheckout;
+  final ValueChanged<int> onOpenSingleTxInCheckout;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final isBest = rank == 1;
+    final isMulti = plan.transactions.length > 1;
     final badgeColor = plan.isExactMatch
         ? colors.accentText
         : (plan.coversFully ? colors.accentText : colors.warningText);
@@ -379,7 +767,9 @@ class _PlanCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
               children: [
                 Container(
                   padding:
@@ -397,7 +787,6 @@ class _PlanCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
                 if (plan.zeroedCardsCount > 0)
                   Container(
                     padding:
@@ -407,13 +796,28 @@ class _PlanCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      plan.zeroedCardsCount == 2
-                          ? 'Zeruje 2 karty!'
-                          : 'Zeruje 1 kartę',
+                      _zeroedBadgeText(plan.zeroedCardsCount),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         color: colors.successText,
+                      ),
+                    ),
+                  ),
+                if (isMulti && plan.reusedCardsCount > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: colors.subtleSurface,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '↻ Ponowne użycie karty',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: colors.accentText,
                       ),
                     ),
                   ),
@@ -425,12 +829,20 @@ class _PlanCard extends StatelessWidget {
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
             ),
             const SizedBox(height: 10),
-            for (var i = 0; i < plan.steps.length; i++) ...[
-              _StepRow(index: i + 1, step: plan.steps[i]),
-              if (i < plan.steps.length - 1) const SizedBox(height: 6),
+            for (var txIdx = 0; txIdx < plan.transactions.length; txIdx++) ...[
+              _TransactionBlock(
+                txIndex: txIdx,
+                showHeader: isMulti,
+                txPlan: plan.transactions[txIdx],
+                onOpenTxInCheckout: plan.transactions[txIdx].steps.isNotEmpty
+                    ? () => onOpenSingleTxInCheckout(txIdx)
+                    : null,
+              ),
+              if (txIdx < plan.transactions.length - 1)
+                const SizedBox(height: 10),
             ],
-            if (plan.cashToPayGrosze > 0) ...[
-              const SizedBox(height: 8),
+            if (plan.totalCashToPayGrosze > 0) ...[
+              const SizedBox(height: 10),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -448,11 +860,14 @@ class _PlanCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Dopłata gotówką / kartą: ${AppFormatters.grosze(plan.cashToPayGrosze)}',
+                        isMulti
+                            ? 'Łączna dopłata gotówką / kartą: ${AppFormatters.grosze(plan.totalCashToPayGrosze)}'
+                            : 'Dopłata gotówką / kartą: ${AppFormatters.grosze(plan.totalCashToPayGrosze)}',
                         style: TextStyle(
                           fontWeight: FontWeight.w700,
                           fontSize: 13,
                           color: colors.warningText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ),
@@ -460,19 +875,116 @@ class _PlanCard extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: onOpenInCheckout,
-              icon: const Icon(Icons.qr_code_2),
-              label: Text(
-                plan.steps.length == 2
-                    ? 'Otwórz obie karty w Trybie Kasy (w kolejności)'
-                    : 'Otwórz tę kartę w Trybie Kasy',
+            if (plan.orderedCards.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: onOpenAllInCheckout,
+                icon: const Icon(Icons.qr_code_2),
+                label: Text(_checkoutButtonLabel(plan)),
               ),
-            ),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  static String _zeroedBadgeText(int count) {
+    if (count == 1) return 'Zeruje 1 kartę';
+    if (count >= 2 && count <= 4) return 'Zeruje $count karty!';
+    return 'Zeruje $count kart!';
+  }
+
+  static String _checkoutButtonLabel(MultiTransactionPlan plan) {
+    if (plan.transactions.length > 1) {
+      final n = plan.transactions.length;
+      final txLabel = n >= 2 && n <= 4 ? '$n zakupy' : '$n zakupów';
+      return 'Otwórz cały plan w Trybie Kasy ($txLabel, ${plan.totalStepsCount} skan.)';
+    }
+    return plan.totalStepsCount == 2
+        ? 'Otwórz obie karty w Trybie Kasy (w kolejności)'
+        : 'Otwórz tę kartę w Trybie Kasy';
+  }
+}
+
+class _TransactionBlock extends StatelessWidget {
+  const _TransactionBlock({
+    required this.txIndex,
+    required this.showHeader,
+    required this.txPlan,
+    this.onOpenTxInCheckout,
+  });
+
+  final int txIndex;
+  final bool showHeader;
+  final CardPaymentPlan txPlan;
+  final VoidCallback? onOpenTxInCheckout;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showHeader) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Zakup ${txIndex + 1} • ${AppFormatters.grosze(txPlan.targetGrosze)}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                    color: colors.mutedText,
+                    letterSpacing: 0.2,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              if (txPlan.cashToPayGrosze > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    'dopłata ${AppFormatters.grosze(txPlan.cashToPayGrosze)}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: colors.warningText,
+                    ),
+                  ),
+                ),
+              if (onOpenTxInCheckout != null)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: onOpenTxInCheckout,
+                  icon: const Icon(Icons.qr_code_2, size: 15),
+                  label: const Text('Kasa', style: TextStyle(fontSize: 12)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+        ],
+        if (txPlan.steps.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.subtleSurface,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              'Brak wolnych kart — zapłać gotówką / kartą (${AppFormatters.grosze(txPlan.cashToPayGrosze)})',
+              style: TextStyle(fontSize: 12, color: colors.mutedText),
+            ),
+          )
+        else
+          for (var i = 0; i < txPlan.steps.length; i++) ...[
+            _StepRow(index: i + 1, step: txPlan.steps[i]),
+            if (i < txPlan.steps.length - 1) const SizedBox(height: 6),
+          ],
+      ],
     );
   }
 }
@@ -487,6 +999,9 @@ class _StepRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final last4 = step.card.cardNumber.length >= 4
+        ? step.card.cardNumber.substring(step.card.cardNumber.length - 4)
+        : step.card.cardNumber;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
@@ -512,20 +1027,51 @@ class _StepRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${step.card.displayType} • •••• ${step.card.cardNumber.length >= 4 ? step.card.cardNumber.substring(step.card.cardNumber.length - 4) : step.card.cardNumber}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${step.card.displayType} • •••• $last4',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                    if (step.isReusedFromPreviousTx)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.accentText.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'ta sama karta',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: colors.accentText,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 Text(
-                  'Saldo: ${step.card.formattedBalance} → pobierze ${AppFormatters.grosze(step.amountUsedGrosze)}',
-                  style: TextStyle(fontSize: 12, color: colors.mutedText),
+                  'Saldo: ${AppFormatters.grosze(step.startingBalanceGrosze)} → pobierze ${AppFormatters.grosze(step.amountUsedGrosze)}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.mutedText,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 6),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
@@ -543,6 +1089,7 @@ class _StepRow extends StatelessWidget {
                 fontWeight: FontWeight.w800,
                 color:
                     step.willZeroOut ? colors.successText : scheme.onSurface,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),

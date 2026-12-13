@@ -68,6 +68,7 @@ class GiftCard {
     this.customGroup,
     this.notes,
     this.balanceGrosze,
+    this.balanceIsEstimated = false,
     this.expiresAt,
     this.expiresAtRaw,
     this.lastCheckedAt,
@@ -96,6 +97,10 @@ class GiftCard {
 
   /// Balance stored in grosze (100 = 1,00 zł). Null means not checked yet.
   final int? balanceGrosze;
+
+  /// True when [balanceGrosze] was deducted locally at checkout and has not yet
+  /// been confirmed via zabka.pl balance refresh.
+  final bool balanceIsEstimated;
   final DateTime? expiresAt;
   final String? expiresAtRaw;
   final DateTime? lastCheckedAt;
@@ -142,7 +147,8 @@ class GiftCard {
     final absVal = balanceGrosze!.abs();
     final zl = absVal ~/ 100;
     final gr = (absVal % 100).toString().padLeft(2, '0');
-    return '${negative ? '-' : ''}$zl,$gr zł';
+    final prefix = balanceIsEstimated ? '~' : '';
+    return '$prefix${negative ? '-' : ''}$zl,$gr zł';
   }
 
   String get formattedCardNumber {
@@ -168,6 +174,7 @@ class GiftCard {
     String? notes,
     bool clearNotes = false,
     int? balanceGrosze,
+    bool? balanceIsEstimated,
     DateTime? expiresAt,
     String? expiresAtRaw,
     DateTime? lastCheckedAt,
@@ -195,6 +202,7 @@ class GiftCard {
       customGroup: clearCustomGroup ? null : (customGroup ?? this.customGroup),
       notes: clearNotes ? null : (notes ?? this.notes),
       balanceGrosze: balanceGrosze ?? this.balanceGrosze,
+      balanceIsEstimated: balanceIsEstimated ?? this.balanceIsEstimated,
       expiresAt: expiresAt ?? this.expiresAt,
       expiresAtRaw: expiresAtRaw ?? this.expiresAtRaw,
       lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
@@ -225,6 +233,7 @@ class GiftCard {
       'custom_group': customGroup,
       'notes': notes,
       'balance_grosze': balanceGrosze,
+      'balance_is_estimated': balanceIsEstimated ? 1 : 0,
       'expires_at': expiresAt?.toIso8601String(),
       'expires_at_raw': expiresAtRaw,
       'last_checked_at': lastCheckedAt?.toIso8601String(),
@@ -255,6 +264,7 @@ class GiftCard {
       customGroup: map['custom_group'] as String?,
       notes: map['notes'] as String?,
       balanceGrosze: map['balance_grosze'] as int?,
+      balanceIsEstimated: (map['balance_is_estimated'] as int? ?? 0) == 1,
       expiresAt: _parseDate(map['expires_at']),
       expiresAtRaw: map['expires_at_raw'] as String?,
       lastCheckedAt: _parseDate(map['last_checked_at']),
@@ -281,6 +291,7 @@ class GiftCard {
         'custom_group': customGroup,
         'notes': notes,
         'balance_grosze': balanceGrosze,
+        'balance_is_estimated': balanceIsEstimated,
         'expires_at': expiresAt?.toIso8601String(),
         'expires_at_raw': expiresAtRaw,
         'last_checked_at': lastCheckedAt?.toIso8601String(),
@@ -310,6 +321,7 @@ class GiftCard {
       customGroup: json['custom_group'] as String?,
       notes: json['notes'] as String?,
       balanceGrosze: (json['balance_grosze'] as num?)?.toInt(),
+      balanceIsEstimated: json['balance_is_estimated'] == true,
       expiresAt: _parseDate(json['expires_at']),
       expiresAtRaw: json['expires_at_raw'] as String?,
       lastCheckedAt: _parseDate(json['last_checked_at']),

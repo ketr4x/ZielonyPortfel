@@ -6,13 +6,58 @@ class CardSpendStep {
     required this.card,
     required this.amountUsedGrosze,
     required this.remainingAfterGrosze,
-  });
+    int? startingBalanceGrosze,
+    this.isReusedFromPreviousTx = false,
+    this.transactionIndex,
+    this.totalTransactions,
+    this.transactionTargetGrosze,
+    this.stepInTransaction,
+    this.stepsInTransaction,
+  }) : startingBalanceGrosze =
+            startingBalanceGrosze ?? (amountUsedGrosze + remainingAfterGrosze);
 
   final GiftCard card;
   final int amountUsedGrosze;
   final int remainingAfterGrosze;
 
+  /// Balance on this card right before this step is scanned.
+  /// Differs from [card.balanceGrosze] if the card was already partially spent
+  /// in an earlier transaction of the same multi-transaction plan.
+  final int startingBalanceGrosze;
+  final bool isReusedFromPreviousTx;
+
+  /// 1-based index of the transaction in a multi-transaction plan (null for single-tx).
+  final int? transactionIndex;
+  final int? totalTransactions;
+  final int? transactionTargetGrosze;
+
+  /// 1-based index of this card within its transaction.
+  final int? stepInTransaction;
+  final int? stepsInTransaction;
+
   bool get willZeroOut => remainingAfterGrosze == 0;
+
+  CardSpendStep copyWith({
+    int? transactionIndex,
+    int? totalTransactions,
+    int? transactionTargetGrosze,
+    int? stepInTransaction,
+    int? stepsInTransaction,
+  }) {
+    return CardSpendStep(
+      card: card,
+      amountUsedGrosze: amountUsedGrosze,
+      remainingAfterGrosze: remainingAfterGrosze,
+      startingBalanceGrosze: startingBalanceGrosze,
+      isReusedFromPreviousTx: isReusedFromPreviousTx,
+      transactionIndex: transactionIndex ?? this.transactionIndex,
+      totalTransactions: totalTransactions ?? this.totalTransactions,
+      transactionTargetGrosze:
+          transactionTargetGrosze ?? this.transactionTargetGrosze,
+      stepInTransaction: stepInTransaction ?? this.stepInTransaction,
+      stepsInTransaction: stepsInTransaction ?? this.stepsInTransaction,
+    );
+  }
 }
 
 class CardPaymentPlan {
@@ -53,6 +98,93 @@ class CardOptimizationResult {
   });
 
   final List<CardPaymentPlan> plans;
+  final int eligibleCount;
+  final int unknownBalanceCount;
+  final int totalAvailableGrosze;
+}
+
+class MultiTransactionPlan {
+  const MultiTransactionPlan({
+    required this.transactions,
+    required this.totalTargetGrosze,
+    required this.totalCoveredGrosze,
+    required this.totalCashToPayGrosze,
+    required this.zeroedCardsCount,
+    required this.uniqueCardsUsedCount,
+    required this.reusedCardsCount,
+    required this.totalRemainingOnUsedCardsGrosze,
+    required this.earliestExpiryEpochMs,
+    required this.summaryReason,
+  });
+
+  final List<CardPaymentPlan> transactions;
+  final int totalTargetGrosze;
+  final int totalCoveredGrosze;
+  final int totalCashToPayGrosze;
+  final int zeroedCardsCount;
+  final int uniqueCardsUsedCount;
+  final int reusedCardsCount;
+  final int totalRemainingOnUsedCardsGrosze;
+  final int earliestExpiryEpochMs;
+  final String summaryReason;
+
+  bool get coversFully => totalCashToPayGrosze == 0;
+  bool get isExactMatch =>
+      totalCashToPayGrosze == 0 && totalRemainingOnUsedCardsGrosze == 0;
+  int get totalStepsCount =>
+      transactions.fold<int>(0, (acc, tx) => acc + tx.steps.length);
+
+  /// All card scan steps in exact checkout order across all transactions,
+  /// annotated with transaction metadata for CheckoutScreen.
+  List<CardSpendStep> get flattenedSteps {
+    final totalTx = transactions.length;
+    final out = <CardSpendStep>[];
+    for (var txIdx = 0; txIdx < totalTx; txIdx++) {
+      final tx = transactions[txIdx];
+      for (var stepIdx = 0; stepIdx < tx.steps.length; stepIdx++) {
+        out.add(
+          tx.steps[stepIdx].copyWith(
+            transactionIndex: txIdx + 1,
+            totalTransactions: totalTx,
+            transactionTargetGrosze: tx.targetGrosze,
+            stepInTransaction: stepIdx + 1,
+            stepsInTransaction: tx.steps.length,
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  /// Annotated steps for a single transaction (0-based [txIndex]).
+  List<CardSpendStep> stepsForTransaction(int txIndex) {
+    final tx = transactions[txIndex];
+    final totalTx = transactions.length;
+    return [
+      for (var stepIdx = 0; stepIdx < tx.steps.length; stepIdx++)
+        tx.steps[stepIdx].copyWith(
+          transactionIndex: txIndex + 1,
+          totalTransactions: totalTx,
+          transactionTargetGrosze: tx.targetGrosze,
+          stepInTransaction: stepIdx + 1,
+          stepsInTransaction: tx.steps.length,
+        ),
+    ];
+  }
+
+  List<GiftCard> get orderedCards =>
+      flattenedSteps.map((s) => s.card).toList();
+}
+
+class MultiTransactionOptimizationResult {
+  const MultiTransactionOptimizationResult({
+    required this.plans,
+    required this.eligibleCount,
+    required this.unknownBalanceCount,
+    required this.totalAvailableGrosze,
+  });
+
+  final List<MultiTransactionPlan> plans;
   final int eligibleCount;
   final int unknownBalanceCount;
   final int totalAvailableGrosze;
@@ -251,6 +383,724 @@ class CardPaymentOptimizer {
     );
   }
 
+  /// Optimizes a sequence of [targetAmountsGrosze] consecutive transactions
+  /// (each respecting Żabka's max 2 cards/tx limit).
+  ///
+  /// Cards partially spent in an earlier transaction carry their remaining virtual
+  /// balance into subsequent transactions, allowing optimal draining to 0,00 zł
+  /// across back-to-back purchases.
+  static MultiTransactionOptimizationResult optimizeMultipleTransactions({
+    required List<GiftCard> eligibleCards,
+    required List<int> targetAmountsGrosze,
+    int maxResults = 5,
+  }) {
+    final targets = targetAmountsGrosze.where((v) => v > 0).toList();
+    final unknownCount =
+        eligibleCards.where((c) => c.balanceGrosze == null).length;
+    final pricedCards = eligibleCards
+        .where((c) => c.balanceGrosze != null && c.balanceGrosze! > 0)
+        .toList();
+    final totalAvailable =
+        pricedCards.fold<int>(0, (acc, c) => acc + c.balanceGrosze!);
+
+    if (targets.isEmpty || pricedCards.isEmpty) {
+      return MultiTransactionOptimizationResult(
+        plans: const [],
+        eligibleCount: eligibleCards.length,
+        unknownBalanceCount: unknownCount,
+        totalAvailableGrosze: totalAvailable,
+      );
+    }
+
+    if (targets.length == 1) {
+      final single = optimize(
+        eligibleCards: eligibleCards,
+        targetGrosze: targets.first,
+        maxResults: maxResults,
+      );
+      return MultiTransactionOptimizationResult(
+        plans: single.plans.map((p) {
+          return MultiTransactionPlan(
+            transactions: [p],
+            totalTargetGrosze: p.targetGrosze,
+            totalCoveredGrosze: p.totalCoveredGrosze,
+            totalCashToPayGrosze: p.cashToPayGrosze,
+            zeroedCardsCount: p.zeroedCardsCount,
+            uniqueCardsUsedCount: p.steps.length,
+            reusedCardsCount: 0,
+            totalRemainingOnUsedCardsGrosze: p.totalRemainingOnUsedCardsGrosze,
+            earliestExpiryEpochMs: p.earliestExpiryEpochMs,
+            summaryReason: p.summaryReason,
+          );
+        }).toList(),
+        eligibleCount: single.eligibleCount,
+        unknownBalanceCount: single.unknownBalanceCount,
+        totalAvailableGrosze: single.totalAvailableGrosze,
+      );
+    }
+
+    // Canonical card order: earliest expiry first, then lower balance, then id.
+    pricedCards.sort((a, b) {
+      final expCmp = _expirySortKey(a).compareTo(_expirySortKey(b));
+      if (expCmp != 0) return expCmp;
+      final balCmp = (a.balanceGrosze ?? 0).compareTo(b.balanceGrosze ?? 0);
+      if (balCmp != 0) return balCmp;
+      return (a.id ?? 0).compareTo(b.id ?? 0);
+    });
+
+    final cardCount = pricedCards.length;
+    final initialBalances =
+        pricedCards.map((c) => c.balanceGrosze!).toList(growable: false);
+    final initialUseCounts = List<int>.filled(cardCount, 0);
+    final expiryKeys =
+        pricedCards.map(_expirySortKey).toList(growable: false);
+
+    // Precompute integer displayType IDs once to avoid repeated string/regex lookups.
+    final typeNameToId = <String, int>{};
+    final typeIds = List<int>.generate(cardCount, (i) {
+      final t = pricedCards[i].displayType;
+      return typeNameToId.putIfAbsent(t, () => typeNameToId.length);
+    }, growable: false);
+
+    var frontier = <_MultiSearchState>[
+      _MultiSearchState(
+        balances: initialBalances,
+        useCounts: initialUseCounts,
+        moves: const [],
+        totalCash: 0,
+        totalCovered: 0,
+        totalSteps: 0,
+        zeroedCount: 0,
+        uniqueUsedCount: 0,
+        reusedCardsCount: 0,
+        remainingOnUsed: 0,
+        earliestExpiry: 9999999999999,
+        lastTxCardCount: 0,
+      ),
+    ];
+
+    const maxBeamWidth = 75;
+    final finalCandidates = <_MultiSearchState>[];
+
+    for (var txIdx = 0; txIdx < targets.length; txIdx++) {
+      final target = targets[txIdx];
+      final remainingTargetsSum = targets
+          .sublist(txIdx)
+          .fold<int>(0, (acc, v) => acc + v);
+      final isLastTx = txIdx == targets.length - 1;
+      final futureTargets =
+          isLastTx ? const <int>[] : targets.sublist(txIdx + 1);
+
+      final nextStates = isLastTx ? finalCandidates : <_MultiSearchState>[];
+
+      for (final state in frontier) {
+        // Group positive-balance cards by integer key (balance, alreadyUsed, typeId).
+        final groupLists = <int, List<int>>{};
+        var stateAvailable = 0;
+        for (var i = 0; i < cardCount; i++) {
+          final bal = state.balances[i];
+          if (bal <= 0) continue;
+          stateAvailable += bal;
+          final key = (bal << 10) | ((state.useCounts[i] > 0 ? 1 : 0) << 9) | (typeIds[i] & 0x1FF);
+          groupLists.putIfAbsent(key, () => []).add(i);
+        }
+
+        final groups = groupLists.values.toList(growable: false);
+
+        // 0-card move: only when no positive cards remain, or when remaining wallet
+        // cannot cover all remaining transactions.
+        if (groups.isEmpty || stateAvailable < remainingTargetsSum) {
+          nextStates.add(
+            _MultiSearchState(
+              balances: state.balances,
+              useCounts: state.useCounts,
+              moves: [
+                ...state.moves,
+                _TxMove.zero(target: target),
+              ],
+              totalCash: state.totalCash + target,
+              totalCovered: state.totalCovered,
+              totalSteps: state.totalSteps,
+              zeroedCount: state.zeroedCount,
+              uniqueUsedCount: state.uniqueUsedCount,
+              reusedCardsCount: state.reusedCardsCount,
+              remainingOnUsed: state.remainingOnUsed,
+              earliestExpiry: state.earliestExpiry,
+              lastTxCardCount: 0,
+            ),
+          );
+        }
+
+        // 1-card moves (first representative from each equivalence group)
+        for (final group in groups) {
+          nextStates.add(
+            _applySingleCardTx(
+              state: state,
+              expiryKeys: expiryKeys,
+              cardIdx: group.first,
+              target: target,
+              allocateNextArrays: !isLastTx,
+            ),
+          );
+        }
+
+        // 2-card moves: pairs across groups + pairs within same group (if >= 2 cards)
+        for (var g1 = 0; g1 < groups.length; g1++) {
+          final groupA = groups[g1];
+
+          // Same-group pair
+          if (groupA.length >= 2) {
+            final next = _applyTwoCardTx(
+              state: state,
+              expiryKeys: expiryKeys,
+              idxA: groupA[0],
+              idxB: groupA[1],
+              target: target,
+              allocateNextArrays: !isLastTx,
+            );
+            if (next != null) nextStates.add(next);
+          }
+
+          // Cross-group pairs
+          for (var g2 = g1 + 1; g2 < groups.length; g2++) {
+            final next = _applyTwoCardTx(
+              state: state,
+              expiryKeys: expiryKeys,
+              idxA: groupA.first,
+              idxB: groups[g2].first,
+              target: target,
+              allocateNextArrays: !isLastTx,
+            );
+            if (next != null) nextStates.add(next);
+          }
+        }
+      }
+
+      if (isLastTx) break;
+
+      // Prune & deduplicate intermediate frontier so deeper tx counts stay fast.
+      frontier = _pruneIntermediateFrontier(
+        states: nextStates,
+        futureTargets: futureTargets,
+        beamWidth: maxBeamWidth,
+      );
+    }
+
+    finalCandidates.sort(_compareFinalStates);
+
+    final totalTarget = targets.fold<int>(0, (acc, v) => acc + v);
+    final deduped = <MultiTransactionPlan>[];
+    final seenSignatures = <String>{};
+    for (final state in finalCandidates) {
+      final sig = state.moves.map((m) {
+        if (m.cardCount == 0) return 'CASH:${m.cash}';
+        if (m.cardCount == 1) {
+          return '${typeIds[m.idx1]}:${m.start1}->${m.rem1}${m.reused1 ? '*' : ''}';
+        }
+        return '${typeIds[m.idx1]}:${m.start1}->0${m.reused1 ? '*' : ''}+'
+            '${typeIds[m.idx2]}:${m.start2}->${m.rem2}${m.reused2 ? '*' : ''}';
+      }).join('|');
+
+      if (deduped.isEmpty || seenSignatures.add(sig)) {
+        deduped.add(
+          _materializeMultiPlan(
+            state: state,
+            cards: pricedCards,
+            expiryKeys: expiryKeys,
+            totalTarget: totalTarget,
+          ),
+        );
+        seenSignatures.add(sig);
+      }
+      if (deduped.length >= maxResults) break;
+    }
+
+    return MultiTransactionOptimizationResult(
+      plans: deduped,
+      eligibleCount: eligibleCards.length,
+      unknownBalanceCount: unknownCount,
+      totalAvailableGrosze: totalAvailable,
+    );
+  }
+
+  static _MultiSearchState _applySingleCardTx({
+    required _MultiSearchState state,
+    required List<int> expiryKeys,
+    required int cardIdx,
+    required int target,
+    required bool allocateNextArrays,
+  }) {
+    final startBal = state.balances[cardIdx];
+    final used = startBal >= target ? target : startBal;
+    final rem = startBal - used;
+    final cash = target - used;
+    final prevUses = state.useCounts[cardIdx];
+    final isReused = prevUses > 0;
+
+    var zeroed = state.zeroedCount;
+    var uniqueUsed = state.uniqueUsedCount;
+    var reusedCards = state.reusedCardsCount;
+    var remOnUsed = state.remainingOnUsed;
+
+    if (prevUses == 0) {
+      uniqueUsed++;
+      if (rem == 0) {
+        zeroed++;
+      } else {
+        remOnUsed += rem;
+      }
+    } else {
+      remOnUsed -= startBal;
+      if (prevUses == 1) reusedCards++;
+      if (rem == 0) {
+        zeroed++;
+      } else {
+        remOnUsed += rem;
+      }
+    }
+
+    List<int> nextBalances = state.balances;
+    List<int> nextUseCounts = state.useCounts;
+    if (allocateNextArrays) {
+      nextBalances = List<int>.of(state.balances);
+      nextBalances[cardIdx] = rem;
+      nextUseCounts = List<int>.of(state.useCounts);
+      nextUseCounts[cardIdx] = prevUses + 1;
+    }
+
+    return _MultiSearchState(
+      balances: nextBalances,
+      useCounts: nextUseCounts,
+      moves: [
+        ...state.moves,
+        _TxMove.one(
+          target: target,
+          idx1: cardIdx,
+          start1: startBal,
+          used1: used,
+          rem1: rem,
+          reused1: isReused,
+          cash: cash,
+        ),
+      ],
+      totalCash: state.totalCash + cash,
+      totalCovered: state.totalCovered + used,
+      totalSteps: state.totalSteps + 1,
+      zeroedCount: zeroed,
+      uniqueUsedCount: uniqueUsed,
+      reusedCardsCount: reusedCards,
+      remainingOnUsed: remOnUsed,
+      earliestExpiry: _minInt(state.earliestExpiry, expiryKeys[cardIdx]),
+      lastTxCardCount: 1,
+    );
+  }
+
+  static _MultiSearchState? _applyTwoCardTx({
+    required _MultiSearchState state,
+    required List<int> expiryKeys,
+    required int idxA,
+    required int idxB,
+    required int target,
+    required bool allocateNextArrays,
+  }) {
+    final balA = state.balances[idxA];
+    final balB = state.balances[idxB];
+
+    final aFirst = balA != balB
+        ? balA < balB
+        : expiryKeys[idxA] <= expiryKeys[idxB];
+    final firstIdx = aFirst ? idxA : idxB;
+    final secondIdx = aFirst ? idxB : idxA;
+
+    final bal1 = state.balances[firstIdx];
+    final bal2 = state.balances[secondIdx];
+
+    // Skip redundant pairs where the first card alone already covers the target.
+    if (bal1 >= target) return null;
+
+    final used1 = bal1; // Always drains card 1 to 0,00 zł.
+    final remainingTarget = target - used1;
+    final used2 = bal2 >= remainingTarget ? remainingTarget : bal2;
+    final rem2 = bal2 - used2;
+    final totalCovered = used1 + used2;
+    final cash = target - totalCovered;
+
+    final prevUses1 = state.useCounts[firstIdx];
+    final prevUses2 = state.useCounts[secondIdx];
+
+    var zeroed = state.zeroedCount;
+    var uniqueUsed = state.uniqueUsedCount;
+    var reusedCards = state.reusedCardsCount;
+    var remOnUsed = state.remainingOnUsed;
+
+    // Card 1 always drains to 0
+    if (prevUses1 == 0) {
+      uniqueUsed++;
+      zeroed++;
+    } else {
+      remOnUsed -= bal1;
+      if (prevUses1 == 1) reusedCards++;
+      zeroed++;
+    }
+
+    // Card 2 ends at rem2
+    if (prevUses2 == 0) {
+      uniqueUsed++;
+      if (rem2 == 0) {
+        zeroed++;
+      } else {
+        remOnUsed += rem2;
+      }
+    } else {
+      remOnUsed -= bal2;
+      if (prevUses2 == 1) reusedCards++;
+      if (rem2 == 0) {
+        zeroed++;
+      } else {
+        remOnUsed += rem2;
+      }
+    }
+
+    List<int> nextBalances = state.balances;
+    List<int> nextUseCounts = state.useCounts;
+    if (allocateNextArrays) {
+      nextBalances = List<int>.of(state.balances);
+      nextBalances[firstIdx] = 0;
+      nextBalances[secondIdx] = rem2;
+      nextUseCounts = List<int>.of(state.useCounts);
+      nextUseCounts[firstIdx] = prevUses1 + 1;
+      nextUseCounts[secondIdx] = prevUses2 + 1;
+    }
+
+    final txExpiry = _minInt(expiryKeys[firstIdx], expiryKeys[secondIdx]);
+
+    return _MultiSearchState(
+      balances: nextBalances,
+      useCounts: nextUseCounts,
+      moves: [
+        ...state.moves,
+        _TxMove.two(
+          target: target,
+          idx1: firstIdx,
+          start1: bal1,
+          used1: used1,
+          reused1: prevUses1 > 0,
+          idx2: secondIdx,
+          start2: bal2,
+          used2: used2,
+          rem2: rem2,
+          reused2: prevUses2 > 0,
+          cash: cash,
+        ),
+      ],
+      totalCash: state.totalCash + cash,
+      totalCovered: state.totalCovered + totalCovered,
+      totalSteps: state.totalSteps + 2,
+      zeroedCount: zeroed,
+      uniqueUsedCount: uniqueUsed,
+      reusedCardsCount: reusedCards,
+      remainingOnUsed: remOnUsed,
+      earliestExpiry: _minInt(state.earliestExpiry, txExpiry),
+      lastTxCardCount: 2,
+    );
+  }
+
+  static List<_MultiSearchState> _pruneIntermediateFrontier({
+    required List<_MultiSearchState> states,
+    required List<int> futureTargets,
+    required int beamWidth,
+  }) {
+    if (states.length <= 1) return states;
+
+    // Precompute heuristic scores once per state instead of inside sort comparators.
+    final scored = <({
+      _MultiSearchState state,
+      int heuristicScore,
+    })>[
+      for (final s in states)
+        (
+          state: s,
+          heuristicScore:
+              s.zeroedCount * 2 + _futureCompatibilityScore(s, futureTargets),
+        ),
+    ];
+
+    // Deduplicate states leaving the same positive (balance, touched) multiset + cash + zeroed.
+    final bestByKey = <int, ({_MultiSearchState state, int heuristicScore})>{};
+    for (final entry in scored) {
+      final s = entry.state;
+      final tokens = <int>[];
+      for (var i = 0; i < s.balances.length; i++) {
+        final b = s.balances[i];
+        if (b > 0) {
+          tokens.add((b << 1) | (s.useCounts[i] > 0 ? 1 : 0));
+        }
+      }
+      tokens.sort();
+      final hash = Object.hash(
+        s.totalCash,
+        s.zeroedCount,
+        s.remainingOnUsed,
+        Object.hashAll(tokens),
+      );
+      final existing = bestByKey[hash];
+      if (existing == null || _compareScored(entry, existing) < 0) {
+        bestByKey[hash] = entry;
+      }
+    }
+
+    final unique = bestByKey.values.toList();
+    if (unique.length <= beamWidth) {
+      return unique.map((e) => e.state).toList(growable: false);
+    }
+
+    unique.sort(_compareScored);
+
+    // Preserve a generous slice of 1-card partial states (which often unlock exact
+    // multi-tx reuse!) alongside the best overall states.
+    final kept = <_MultiSearchState>[];
+    final keptSet = <_MultiSearchState>{};
+
+    final singleCardQuota = beamWidth ~/ 3;
+    var singleAdded = 0;
+    for (final entry in unique) {
+      if (entry.state.lastTxCardCount == 1 && singleAdded < singleCardQuota) {
+        kept.add(entry.state);
+        keptSet.add(entry.state);
+        singleAdded++;
+      }
+    }
+
+    for (final entry in unique) {
+      if (kept.length >= beamWidth) break;
+      if (keptSet.add(entry.state)) {
+        kept.add(entry.state);
+      }
+    }
+    return kept;
+  }
+
+  static int _compareScored(
+    ({_MultiSearchState state, int heuristicScore}) a,
+    ({_MultiSearchState state, int heuristicScore}) b,
+  ) {
+    if (a.state.totalCash != b.state.totalCash) {
+      return a.state.totalCash.compareTo(b.state.totalCash);
+    }
+    if (a.heuristicScore != b.heuristicScore) {
+      return b.heuristicScore.compareTo(a.heuristicScore);
+    }
+    if (a.state.remainingOnUsed != b.state.remainingOnUsed) {
+      return a.state.remainingOnUsed.compareTo(b.state.remainingOnUsed);
+    }
+    if (a.state.earliestExpiry != b.state.earliestExpiry) {
+      return a.state.earliestExpiry.compareTo(b.state.earliestExpiry);
+    }
+    return a.state.totalSteps.compareTo(b.state.totalSteps);
+  }
+
+  static int _compareFinalStates(_MultiSearchState a, _MultiSearchState b) {
+    if (a.totalCash != b.totalCash) {
+      return a.totalCash.compareTo(b.totalCash);
+    }
+    if (a.zeroedCount != b.zeroedCount) {
+      return b.zeroedCount.compareTo(a.zeroedCount);
+    }
+    if (a.remainingOnUsed != b.remainingOnUsed) {
+      return a.remainingOnUsed.compareTo(b.remainingOnUsed);
+    }
+    if (a.earliestExpiry != b.earliestExpiry) {
+      return a.earliestExpiry.compareTo(b.earliestExpiry);
+    }
+    if (a.totalSteps != b.totalSteps) {
+      return a.totalSteps.compareTo(b.totalSteps);
+    }
+    return a.uniqueUsedCount.compareTo(b.uniqueUsedCount);
+  }
+
+  /// Small heuristic bonus when a partially-spent card's leftover balance either
+  /// exactly equals a future target or pairs with another available card to match it.
+  static int _futureCompatibilityScore(
+    _MultiSearchState state,
+    List<int> futureTargets,
+  ) {
+    if (futureTargets.isEmpty) return 0;
+    final nextTarget = futureTargets.first;
+    var bonus = 0;
+    for (var i = 0; i < state.balances.length; i++) {
+      if (state.useCounts[i] <= 0) continue;
+      final rem = state.balances[i];
+      if (rem <= 0) continue;
+      if (rem == nextTarget) {
+        bonus += 2;
+        continue;
+      }
+      if (rem < nextTarget) {
+        final needed = nextTarget - rem;
+        for (var j = 0; j < state.balances.length; j++) {
+          if (i != j && state.balances[j] == needed) {
+            bonus += 2;
+            break;
+          }
+        }
+      }
+    }
+    return bonus;
+  }
+
+  static MultiTransactionPlan _materializeMultiPlan({
+    required _MultiSearchState state,
+    required List<GiftCard> cards,
+    required List<int> expiryKeys,
+    required int totalTarget,
+  }) {
+    final txPlans = <CardPaymentPlan>[];
+    for (final m in state.moves) {
+      if (m.cardCount == 0) {
+        txPlans.add(
+          CardPaymentPlan(
+            steps: const [],
+            targetGrosze: m.target,
+            totalCoveredGrosze: 0,
+            cashToPayGrosze: m.cash,
+            zeroedCardsCount: 0,
+            totalRemainingOnUsedCardsGrosze: 0,
+            earliestExpiryEpochMs: 9999999999999,
+            summaryReason:
+                'Brak użytych kart — dopłata przy kasie: ${_fmt(m.cash)}.',
+          ),
+        );
+      } else if (m.cardCount == 1) {
+        final zeroed = m.rem1 == 0 ? 1 : 0;
+        txPlans.add(
+          CardPaymentPlan(
+            steps: [
+              CardSpendStep(
+                card: cards[m.idx1],
+                amountUsedGrosze: m.used1,
+                remainingAfterGrosze: m.rem1,
+                startingBalanceGrosze: m.start1,
+                isReusedFromPreviousTx: m.reused1,
+              ),
+            ],
+            targetGrosze: m.target,
+            totalCoveredGrosze: m.used1,
+            cashToPayGrosze: m.cash,
+            zeroedCardsCount: zeroed,
+            totalRemainingOnUsedCardsGrosze: m.rem1,
+            earliestExpiryEpochMs: expiryKeys[m.idx1],
+            summaryReason: _buildReason(
+              cashToPay: m.cash,
+              zeroed: zeroed,
+              cardCount: 1,
+              remaining: m.rem1,
+            ),
+          ),
+        );
+      } else {
+        final zeroed = 1 + (m.rem2 == 0 ? 1 : 0);
+        txPlans.add(
+          CardPaymentPlan(
+            steps: [
+              CardSpendStep(
+                card: cards[m.idx1],
+                amountUsedGrosze: m.used1,
+                remainingAfterGrosze: 0,
+                startingBalanceGrosze: m.start1,
+                isReusedFromPreviousTx: m.reused1,
+              ),
+              CardSpendStep(
+                card: cards[m.idx2],
+                amountUsedGrosze: m.used2,
+                remainingAfterGrosze: m.rem2,
+                startingBalanceGrosze: m.start2,
+                isReusedFromPreviousTx: m.reused2,
+              ),
+            ],
+            targetGrosze: m.target,
+            totalCoveredGrosze: m.used1 + m.used2,
+            cashToPayGrosze: m.cash,
+            zeroedCardsCount: zeroed,
+            totalRemainingOnUsedCardsGrosze: m.rem2,
+            earliestExpiryEpochMs: _minInt(
+              expiryKeys[m.idx1],
+              expiryKeys[m.idx2],
+            ),
+            summaryReason: _buildReason(
+              cashToPay: m.cash,
+              zeroed: zeroed,
+              cardCount: 2,
+              remaining: m.rem2,
+            ),
+          ),
+        );
+      }
+    }
+
+    return MultiTransactionPlan(
+      transactions: txPlans,
+      totalTargetGrosze: totalTarget,
+      totalCoveredGrosze: state.totalCovered,
+      totalCashToPayGrosze: state.totalCash,
+      zeroedCardsCount: state.zeroedCount,
+      uniqueCardsUsedCount: state.uniqueUsedCount,
+      reusedCardsCount: state.reusedCardsCount,
+      totalRemainingOnUsedCardsGrosze: state.remainingOnUsed,
+      earliestExpiryEpochMs: state.earliestExpiry,
+      summaryReason: _buildMultiReason(
+        txCount: txPlans.length,
+        cashToPay: state.totalCash,
+        zeroed: state.zeroedCount,
+        uniqueUsed: state.uniqueUsedCount,
+        reused: state.reusedCardsCount,
+        remaining: state.remainingOnUsed,
+      ),
+    );
+  }
+
+  static String _buildMultiReason({
+    required int txCount,
+    required int cashToPay,
+    required int zeroed,
+    required int uniqueUsed,
+    required int reused,
+    required int remaining,
+  }) {
+    final reusedNote = reused > 0
+        ? (reused == 1
+            ? ' (1 karta użyta w kolejnych zakupach)'
+            : ' ($reused karty użyte w kolejnych zakupach)')
+        : '';
+
+    if (cashToPay == 0 && remaining == 0) {
+      final txLabel = txCount >= 2 && txCount <= 4
+          ? '$txCount zakupy'
+          : '$txCount zakupów';
+      return 'Idealne trafienie na $txLabel! ${_cardsPlural(zeroed, verb: true)} do 0,00 zł$reusedNote.';
+    }
+    if (cashToPay == 0 && zeroed > 0) {
+      return 'Pełne pokrycie: ${_cardsPlural(zeroed, verb: true)} do 0,00 zł, zostanie ${_fmt(remaining)}$reusedNote.';
+    }
+    if (cashToPay == 0) {
+      return 'Pełne pokrycie na ${_cardsPlural(uniqueUsed, verb: false)} — zostanie ${_fmt(remaining)}$reusedNote.';
+    }
+    if (zeroed > 0) {
+      return '${_cardsPlural(zeroed, verb: true)} do 0,00 zł, łączna dopłata przy kasie: ${_fmt(cashToPay)}$reusedNote.';
+    }
+    return 'Łączna dopłata przy kasie: ${_fmt(cashToPay)}.';
+  }
+
+  static String _cardsPlural(int count, {required bool verb}) {
+    if (count == 1) return verb ? '1 karta zejdzie' : '1 karcie';
+    final mod100 = count % 100;
+    final mod10 = count % 10;
+    final few = mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14);
+    if (verb) {
+      return few ? '$count karty zejdą' : '$count kart zejdzie';
+    }
+    return '$count kartach';
+  }
+
   static bool _shouldBeFirst(GiftCard a, GiftCard b) {
     final balA = a.balanceGrosze ?? 0;
     final balB = b.balanceGrosze ?? 0;
@@ -328,4 +1178,94 @@ class CardPaymentOptimizer {
     final gr = (grosze % 100).toString().padLeft(2, '0');
     return '$zl,$gr zł';
   }
+}
+
+class _TxMove {
+  const _TxMove.zero({required this.target})
+      : cardCount = 0,
+        idx1 = -1,
+        start1 = 0,
+        used1 = 0,
+        rem1 = 0,
+        reused1 = false,
+        idx2 = -1,
+        start2 = 0,
+        used2 = 0,
+        rem2 = 0,
+        reused2 = false,
+        cash = target;
+
+  const _TxMove.one({
+    required this.target,
+    required this.idx1,
+    required this.start1,
+    required this.used1,
+    required this.rem1,
+    required this.reused1,
+    required this.cash,
+  })  : cardCount = 1,
+        idx2 = -1,
+        start2 = 0,
+        used2 = 0,
+        rem2 = 0,
+        reused2 = false;
+
+  const _TxMove.two({
+    required this.target,
+    required this.idx1,
+    required this.start1,
+    required this.used1,
+    required this.reused1,
+    required this.idx2,
+    required this.start2,
+    required this.used2,
+    required this.rem2,
+    required this.reused2,
+    required this.cash,
+  })  : cardCount = 2,
+        rem1 = 0;
+
+  final int target;
+  final int cardCount;
+  final int idx1;
+  final int start1;
+  final int used1;
+  final int rem1;
+  final bool reused1;
+  final int idx2;
+  final int start2;
+  final int used2;
+  final int rem2;
+  final bool reused2;
+  final int cash;
+}
+
+class _MultiSearchState {
+  const _MultiSearchState({
+    required this.balances,
+    required this.useCounts,
+    required this.moves,
+    required this.totalCash,
+    required this.totalCovered,
+    required this.totalSteps,
+    required this.zeroedCount,
+    required this.uniqueUsedCount,
+    required this.reusedCardsCount,
+    required this.remainingOnUsed,
+    required this.earliestExpiry,
+    required this.lastTxCardCount,
+  });
+
+  final List<int> balances;
+  final List<int> useCounts;
+  final List<_TxMove> moves;
+  final int totalCash;
+  final int totalCovered;
+  final int totalSteps;
+  final int zeroedCount;
+  final int uniqueUsedCount;
+  final int reusedCardsCount;
+  final int remainingOnUsed;
+  final int earliestExpiry;
+  final int lastTxCardCount;
 }

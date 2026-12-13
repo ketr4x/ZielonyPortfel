@@ -216,5 +216,142 @@ void main() {
         ctrl.dispose();
       },
     );
+
+    test(
+      'WalletController supports estimated checkout balance, undo, sort modes, auto-archive and batch actions',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final settings = SettingsService(prefs);
+        final repo = InMemoryWalletRepository();
+        final backup = BackupService(db: repo, settings: settings);
+        final ctrl = WalletController(
+          db: repo,
+          settings: settings,
+          backupService: backup,
+        );
+        await ctrl.initialize();
+
+        final soon = DateTime.now().add(const Duration(days: 5));
+        final later = DateTime.now().add(const Duration(days: 90));
+
+        final c1 = await ctrl.addOrUpdateManualCard(
+          cardNumber: '6012000000000001',
+          pin: '1111',
+          productScope: '7Days',
+          balanceGrosze: 3000,
+          expiresAt: later,
+        );
+        final c2 = await ctrl.addOrUpdateManualCard(
+          cardNumber: '6012000000000002',
+          pin: '2222',
+          productScope: '7Days',
+          balanceGrosze: 500,
+          expiresAt: soon,
+        );
+        final c3 = await ctrl.addOrUpdateManualCard(
+          cardNumber: '6012000000000003',
+          pin: '3333',
+          productScope: '7Days',
+          balanceGrosze: 0,
+        );
+
+        // Expiring soon metrics
+        expect(ctrl.expiringSoonActiveCards.map((c) => c.id), [c2.id]);
+        expect(ctrl.expiringSoonBalanceGrosze, 500);
+
+        // Sort modes: balanceAsc puts 5,00 zł before 30,00 zł, balanceDesc reverses
+        await ctrl.setSortMode(CardSortMode.balanceAsc);
+        expect(ctrl.filteredCards.map((c) => c.id).toList(), [c2.id, c1.id]);
+
+        await ctrl.setSortMode(CardSortMode.balanceDesc);
+        expect(ctrl.filteredCards.map((c) => c.id).toList(), [c1.id, c2.id]);
+
+        // Sort mode persists across restarts
+        final ctrlReloaded = WalletController(
+          db: repo,
+          settings: settings,
+          backupService: backup,
+        );
+        expect(ctrlReloaded.sortMode, CardSortMode.balanceDesc);
+        ctrlReloaded.dispose();
+
+        // Estimated checkout deduction updates balance & marks estimated + needsRefresh
+        await ctrl.markCardUsedAtCheckout(
+          c1.id!,
+          estimatedRemainingGrosze: 1000,
+        );
+        final updatedC1 = ctrl.cards.firstWhere((c) => c.id == c1.id);
+        expect(updatedC1.balanceGrosze, 1000);
+        expect(updatedC1.balanceIsEstimated, isTrue);
+        expect(updatedC1.needsRefresh, isTrue);
+        expect(updatedC1.formattedBalance, '~10,00 zł');
+
+        // Undo restores exact prior state
+        await ctrl.restoreCardCheckoutState(
+          cardId: c1.id!,
+          previousBalanceGrosze: 3000,
+          previousBalanceIsEstimated: false,
+          previousNeedsRefresh: false,
+          previousMarkedUsedAt: null,
+        );
+        final restoredC1 = ctrl.cards.firstWhere((c) => c.id == c1.id);
+        expect(restoredC1.balanceGrosze, 3000);
+        expect(restoredC1.balanceIsEstimated, isFalse);
+        expect(restoredC1.needsRefresh, isFalse);
+
+        // Archive all verified depleted (c3 is verified 0,00 zł; estimated 0,00 zł stays for refresh)
+        await ctrl.markCardUsedAtCheckout(
+          c2.id!,
+          estimatedRemainingGrosze: 0,
+        );
+        expect(ctrl.unarchivedDepletedCards.length, 2);
+        expect(ctrl.verifiedDepletedCards.length, 1);
+
+        final archivedDepleted = await ctrl.archiveAllDepletedCards();
+        expect(archivedDepleted, 1);
+        expect(
+          ctrl.cards.firstWhere((c) => c.id == c3.id).isArchived,
+          isTrue,
+        );
+        expect(
+          ctrl.cards.firstWhere((c) => c.id == c2.id).isArchived,
+          isFalse,
+        );
+
+        // Auto-archive on confirmed 0,00 zł balance from zabka.pl
+        await ctrl.setAutoArchiveDepleted(true);
+        await ctrl.applyZabkaBalancePayload(
+          cardNumber: '6012000000000002',
+          payload: const {
+            'profileId': 'f397e048-d06b-4d16-a9d7-7069e89fa009',
+            'details': '''
+              <ul class="voucher-details__list">
+                <li class="voucher-details__item">
+                  <span class="voucher-details__left-text">Aktualne saldo</span>
+                  <span class="voucher-details__right-text">0,00 zł</span>
+                </li>
+              </ul>
+            ''',
+          },
+        );
+        final confirmedC2 = ctrl.cards.firstWhere((c) => c.id == c2.id);
+        expect(confirmedC2.balanceIsEstimated, isFalse);
+        expect(confirmedC2.needsRefresh, isFalse);
+        expect(confirmedC2.isArchived, isTrue);
+
+        // Batch group assignment & batch archive
+        await ctrl.addOrUpdateGroup('Na weekend', 0xFF006837);
+        final groupedCount =
+            await ctrl.setCardsGroupBatch([c1.id!, c2.id!], 'Na weekend');
+        expect(groupedCount, 2);
+        expect(
+          ctrl.cards.firstWhere((c) => c.id == c1.id).customGroup,
+          'Na weekend',
+        );
+
+        ctrl.dispose();
+      },
+    );
   });
 }

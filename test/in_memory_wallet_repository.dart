@@ -226,6 +226,8 @@ class InMemoryWalletRepository implements WalletRepository {
     bool clearCustomGroup = false,
     String? notes,
     bool clearNotes = false,
+    int? balanceGrosze,
+    bool? balanceIsEstimated,
     bool? needsRefresh,
     DateTime? markedUsedAt,
     bool clearMarkedUsedAt = false,
@@ -240,6 +242,8 @@ class InMemoryWalletRepository implements WalletRepository {
       clearCustomGroup: clearCustomGroup,
       notes: notes,
       clearNotes: clearNotes,
+      balanceGrosze: balanceGrosze,
+      balanceIsEstimated: balanceIsEstimated,
       needsRefresh: needsRefresh,
       markedUsedAt: markedUsedAt,
       clearMarkedUsedAt: clearMarkedUsedAt,
@@ -257,17 +261,22 @@ class InMemoryWalletRepository implements WalletRepository {
     required String? expiresAtRaw,
     required List<CardDetailEntry> details,
     required List<CardOperationEvent> events,
+    bool autoArchiveIfDepleted = false,
   }) async {
     final norm = cardNumber.replaceAll(RegExp(r'\D'), '');
     final idx = _cards.indexWhere((c) => c.cardNumber == norm);
     if (idx < 0) return;
+    final shouldAutoArchive =
+        autoArchiveIfDepleted && balanceGrosze != null && balanceGrosze <= 0;
     _cards[idx] = _cards[idx].copyWith(
       balanceGrosze: balanceGrosze ?? _cards[idx].balanceGrosze,
+      balanceIsEstimated: false,
       profileId: profileId ?? _cards[idx].profileId,
       expiresAt: expiresAt ?? _cards[idx].expiresAt,
       expiresAtRaw: expiresAtRaw ?? _cards[idx].expiresAtRaw,
       lastCheckedAt: DateTime.now(),
       needsRefresh: false,
+      isArchived: shouldAutoArchive ? true : _cards[idx].isArchived,
       details: details.isNotEmpty ? details : _cards[idx].details,
       events: events.isNotEmpty ? events : _cards[idx].events,
       updatedAt: DateTime.now(),

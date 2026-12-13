@@ -109,6 +109,130 @@ void main() {
     });
   });
 
+  group('CardPaymentOptimizer.optimizeMultipleTransactions', () {
+    test('reuses leftover card balance across 2 consecutive transactions to zero all 3 cards', () {
+      // Three 20 zł cards for two 30 zł purchases:
+      // Tx1: 20 (→ 0) + 20 (→ 10)
+      // Tx2: 10 (reused → 0) + 20 (→ 0)
+      final cards = [
+        makeCard(id: 1, balanceGrosze: 2000, productScope: '7Days'),
+        makeCard(id: 2, balanceGrosze: 2000, productScope: '7Days'),
+        makeCard(id: 3, balanceGrosze: 2000, productScope: '7Days'),
+      ];
+
+      final res = CardPaymentOptimizer.optimizeMultipleTransactions(
+        eligibleCards: cards,
+        targetAmountsGrosze: [3000, 3000],
+      );
+
+      expect(res.plans, isNotEmpty);
+      final best = res.plans.first;
+      expect(best.transactions.length, 2);
+      expect(best.totalCashToPayGrosze, 0);
+      expect(best.isExactMatch, isTrue);
+      expect(best.zeroedCardsCount, 3);
+      expect(best.uniqueCardsUsedCount, 3);
+      expect(best.reusedCardsCount, 1);
+
+      // Flattened steps should carry transaction metadata and flag the reused card.
+      final flat = best.flattenedSteps;
+      expect(flat.length, 4);
+      expect(flat[0].transactionIndex, 1);
+      expect(flat[1].transactionIndex, 1);
+      expect(flat[2].transactionIndex, 2);
+      expect(flat[2].isReusedFromPreviousTx, isTrue);
+      expect(flat[2].startingBalanceGrosze, 1000);
+      expect(flat[2].remainingAfterGrosze, 0);
+      expect(flat[3].transactionIndex, 2);
+    });
+
+    test('finds non-greedy 1-card tx1 + 2-card tx2 reuse plan with 0 leftover', () {
+      // Cards: [35, 15, 30], Targets: [25, 25]
+      // Optimal: Tx1 = 35 (→ 10), Tx2 = 10 (reused → 0) + 15 (→ 0) => 2 zeroed, 0 leftover!
+      // Greedy Tx1 = 15 + 30 (→ 20), Tx2 = 20 + 35 (→ 30) => 2 zeroed, 30 leftover!
+      final cards = [
+        makeCard(id: 1, balanceGrosze: 3500, productScope: 'Gamingcards'),
+        makeCard(id: 2, balanceGrosze: 1500, productScope: 'Gamingcards'),
+        makeCard(id: 3, balanceGrosze: 3000, productScope: 'Gamingcards'),
+      ];
+
+      final res = CardPaymentOptimizer.optimizeMultipleTransactions(
+        eligibleCards: cards,
+        targetAmountsGrosze: [2500, 2500],
+      );
+
+      expect(res.plans, isNotEmpty);
+      final best = res.plans.first;
+      expect(best.totalCashToPayGrosze, 0);
+      expect(best.zeroedCardsCount, 2);
+      expect(best.totalRemainingOnUsedCardsGrosze, 0);
+      expect(best.isExactMatch, isTrue);
+      expect(best.reusedCardsCount, 1);
+      expect(best.transactions[0].steps.length, 1);
+      expect(best.transactions[0].steps.first.card.id, 1);
+      expect(best.transactions[1].steps.length, 2);
+    });
+
+    test('handles 3 consecutive transactions optimally with card reuse', () {
+      final cards = [
+        makeCard(id: 1, balanceGrosze: 2500, productScope: '7Days'),
+        makeCard(id: 2, balanceGrosze: 2500, productScope: '7Days'),
+        makeCard(id: 3, balanceGrosze: 2500, productScope: '7Days'),
+      ];
+
+      final res = CardPaymentOptimizer.optimizeMultipleTransactions(
+        eligibleCards: cards,
+        targetAmountsGrosze: [2000, 2000, 3500],
+      );
+
+      expect(res.plans, isNotEmpty);
+      final best = res.plans.first;
+      expect(best.transactions.length, 3);
+      expect(best.totalCashToPayGrosze, 0);
+      expect(best.isExactMatch, isTrue);
+      expect(best.zeroedCardsCount, 3);
+    });
+
+    test('handles partial wallet coverage across 2 transactions gracefully', () {
+      final cards = [
+        makeCard(id: 1, balanceGrosze: 3000, productScope: '7Days'),
+      ];
+
+      final res = CardPaymentOptimizer.optimizeMultipleTransactions(
+        eligibleCards: cards,
+        targetAmountsGrosze: [4000, 2000],
+      );
+
+      expect(res.plans, isNotEmpty);
+      final best = res.plans.first;
+      expect(best.totalCoveredGrosze, 3000);
+      expect(best.totalCashToPayGrosze, 3000);
+      expect(best.zeroedCardsCount, 1);
+    });
+
+    test('stays fast with 35 distinct-balance cards across 3 transactions', () {
+      final cards = [
+        for (var i = 1; i <= 35; i++)
+          makeCard(
+            id: i,
+            balanceGrosze: 500 + i * 137,
+            productScope: i.isEven ? '7Days' : 'Gamingcards',
+          ),
+      ];
+
+      final sw = Stopwatch()..start();
+      final res = CardPaymentOptimizer.optimizeMultipleTransactions(
+        eligibleCards: cards,
+        targetAmountsGrosze: [2500, 3500, 2000],
+      );
+      sw.stop();
+
+      expect(res.plans, isNotEmpty);
+      expect(res.plans.first.totalCashToPayGrosze, 0);
+      expect(sw.elapsedMilliseconds, lessThan(500));
+    });
+  });
+
   group('PromoProductCatalog', () {
     test('contains exact products from both PDFs and distinguishes Steam vs Allegro', () {
       expect(PromoProductCatalog.milkaNussbeisserProducts.length, greaterThan(140));

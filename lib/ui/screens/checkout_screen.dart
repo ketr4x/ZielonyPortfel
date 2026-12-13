@@ -6,6 +6,7 @@ import '../../models/card_profile.dart';
 import '../../models/gift_card.dart';
 import '../../services/card_optimizer.dart';
 import '../../services/native_bridge.dart';
+import '../../services/zabka_html_parser.dart';
 import '../../state/wallet_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/formatters.dart';
@@ -43,6 +44,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   late PageController _pageController;
   int _currentIndex = 0;
   List<int>? _fixedDeckIds;
+  final Set<int> _markedStepIndices = {};
 
   @override
   void initState() {
@@ -95,17 +97,85 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     return widget.controller.activeCards;
   }
 
-  Future<void> _markUsedAndAdvance(GiftCard card, int deckLength) async {
+  void _handlePageChanged(int newIndex) {
+    final prevTx = (widget.plannedSteps != null &&
+            _currentIndex < widget.plannedSteps!.length)
+        ? widget.plannedSteps![_currentIndex].transactionIndex
+        : null;
+    final nextTx = (widget.plannedSteps != null &&
+            newIndex < widget.plannedSteps!.length)
+        ? widget.plannedSteps![newIndex].transactionIndex
+        : null;
+
+    if (prevTx != null && nextTx != null && prevTx != nextTx) {
+      // Stronger haptic cue when crossing into a new receipt / transaction!
+      HapticFeedback.mediumImpact();
+    } else {
+      HapticFeedback.selectionClick();
+    }
+    setState(() => _currentIndex = newIndex);
+  }
+
+  Future<void> _markUsedAndAdvance(
+    GiftCard card,
+    int stepIndex,
+    int deckLength,
+    CardSpendStep? plannedStep,
+  ) async {
     if (card.id == null) return;
-    await widget.controller.markCardUsedAtCheckout(card.id!);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Oznaczono jako użyta — dodano do kolejki odświeżania salda.'),
-        duration: Duration(seconds: 2),
-      ),
+
+    int? estimatedRemaining;
+    if (plannedStep != null) {
+      estimatedRemaining = plannedStep.remainingAfterGrosze;
+    } else if (card.balanceGrosze != null && card.balanceGrosze! > 0) {
+      final choice = await _showManualSpendEstimateSheet(card);
+      if (choice == null || !mounted) return;
+      estimatedRemaining = choice.estimatedRemainingGrosze;
+    }
+
+    HapticFeedback.mediumImpact();
+
+    final prevBalance = card.balanceGrosze;
+    final prevEstimated = card.balanceIsEstimated;
+    final prevNeedsRefresh = card.needsRefresh;
+    final prevMarkedUsedAt = card.markedUsedAt;
+
+    await widget.controller.markCardUsedAtCheckout(
+      card.id!,
+      estimatedRemainingGrosze: estimatedRemaining,
     );
-    if (_currentIndex + 1 < deckLength) {
+    if (!mounted) return;
+    setState(() => _markedStepIndices.add(stepIndex));
+
+    final message = estimatedRemaining != null
+        ? 'Zapisano szac. saldo: ~${AppFormatters.grosze(estimatedRemaining)} (dodano do odświeżenia).'
+        : 'Oznaczono jako użyta — dodano do kolejki odświeżania salda.';
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'Cofnij',
+            onPressed: () {
+              widget.controller.restoreCardCheckoutState(
+                cardId: card.id!,
+                previousBalanceGrosze: prevBalance,
+                previousBalanceIsEstimated: prevEstimated,
+                previousNeedsRefresh: prevNeedsRefresh,
+                previousMarkedUsedAt: prevMarkedUsedAt,
+              );
+              if (mounted) {
+                setState(() => _markedStepIndices.remove(stepIndex));
+              }
+            },
+          ),
+        ),
+      );
+
+    if (stepIndex + 1 < deckLength) {
       _pageController.nextPage(
         duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
@@ -113,13 +183,124 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     }
   }
 
+  Future<({int? estimatedRemainingGrosze})?> _showManualSpendEstimateSheet(
+    GiftCard card,
+  ) {
+    final currentBal = card.balanceGrosze ?? 0;
+    return showModalBottomSheet<({int? estimatedRemainingGrosze})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => _ManualSpendEstimateSheet(
+        card: card,
+        currentBalanceGrosze: currentBal,
+      ),
+    );
+  }
+
   Future<void> _copyText(String text, String label) async {
+    HapticFeedback.lightImpact();
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Skopiowano $label'),
         duration: const Duration(seconds: 1),
+      ),
+    );
+  }
+
+  void _openBarcodeFullscreen(GiftCard card) {
+    HapticFeedback.selectionClick();
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.white,
+        child: SafeArea(
+          child: InkWell(
+            onTap: () => Navigator.of(ctx).pop(),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '${card.displayType} • ${card.formattedBalance}',
+                        style: const TextStyle(
+                          color: Colors.black87,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        tooltip: 'Zamknij powiększenie',
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close, color: Colors.black87),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 20,
+                    ),
+                    child: BarcodeWidget(
+                      barcode: Barcode.code128(),
+                      data: card.cardNumber,
+                      height: 170,
+                      drawText: false,
+                      color: Colors.black,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    card.formattedCardNumber,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
+                      color: Colors.black87,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0F6F2),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      'PIN: ${card.pin.split('').join(' ')}',
+                      style: const TextStyle(
+                        fontSize: 32,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 3,
+                        color: Color(0xFF004D28),
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  const Text(
+                    'Dotknij dowolne miejsce, aby wrócić',
+                    style: TextStyle(color: Colors.black45, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -163,6 +344,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
         final safeIndex = _currentIndex.clamp(0, deck.length - 1);
         final activeCard = deck[safeIndex];
+        final activeStep = (widget.plannedSteps != null &&
+                safeIndex < widget.plannedSteps!.length)
+            ? widget.plannedSteps![safeIndex]
+            : null;
+        final isMarked = activeStep != null
+            ? _markedStepIndices.contains(safeIndex)
+            : activeCard.needsRefresh;
         final color = ZabkaCardProfiles.colorFor(
           activeCard.profileId,
           activeCard.productScope,
@@ -182,7 +370,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     padding: const EdgeInsets.only(right: 8),
                     child: Text(
                       '${safeIndex + 1}/${deck.length}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ),
@@ -231,12 +422,27 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           body: SafeArea(
             child: Column(
               children: [
+                if (deck.length > 1)
+                  _CheckoutStepStrip(
+                    deckLength: deck.length,
+                    currentIndex: safeIndex,
+                    plannedSteps: widget.plannedSteps,
+                    markedIndices: _markedStepIndices,
+                    cards: deck,
+                    onJumpTo: (idx) {
+                      HapticFeedback.selectionClick();
+                      _pageController.animateToPage(
+                        idx,
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeOutCubic,
+                      );
+                    },
+                  ),
                 Expanded(
                   child: PageView.builder(
                     controller: _pageController,
                     itemCount: deck.length,
-                    onPageChanged: (index) =>
-                        setState(() => _currentIndex = index),
+                    onPageChanged: _handlePageChanged,
                     itemBuilder: (context, index) {
                       final card = deck[index];
                       final step = (widget.plannedSteps != null &&
@@ -251,107 +457,129 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         onCopyNumber: () =>
                             _copyText(card.cardNumber, 'numer karty'),
                         onCopyPin: () => _copyText(card.pin, 'PIN'),
+                        onZoomBarcode: () => _openBarcodeFullscreen(card),
                       );
                     },
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  child: Column(
-                    children: [
-                      if (deck.length > 1)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              IconButton.filledTonal(
-                                onPressed: safeIndex > 0
-                                    ? () => _pageController.previousPage(
-                                          duration:
-                                              const Duration(milliseconds: 220),
-                                          curve: Curves.easeOut,
-                                        )
-                                    : null,
-                                icon: const Icon(Icons.chevron_left),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 480),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      child: Column(
+                        children: [
+                          if (deck.length > 1)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  IconButton.filledTonal(
+                                    onPressed: safeIndex > 0
+                                        ? () => _pageController.previousPage(
+                                              duration: const Duration(
+                                                milliseconds: 220,
+                                              ),
+                                              curve: Curves.easeOut,
+                                            )
+                                        : null,
+                                    icon: const Icon(Icons.chevron_left),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                    ),
+                                    child: Text(
+                                      'Karta ${safeIndex + 1} z ${deck.length}',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton.filledTonal(
+                                    onPressed: safeIndex < deck.length - 1
+                                        ? () => _pageController.nextPage(
+                                              duration: const Duration(
+                                                milliseconds: 220,
+                                              ),
+                                              curve: Curves.easeOut,
+                                            )
+                                        : null,
+                                    icon: const Icon(Icons.chevron_right),
+                                  ),
+                                ],
                               ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 14),
-                                child: Text(
-                                  'Przesuń, aby zmienić kartę (${safeIndex + 1}/${deck.length})',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 13,
+                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    side:
+                                        const BorderSide(color: Colors.white38),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 14,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) =>
+                                            WebViewQueueScreen.balanceRefresh(
+                                          controller: widget.controller,
+                                          cards: [activeCard],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Saldo'),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                flex: 2,
+                                child: FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: isMarked
+                                        ? Colors.amber.shade700
+                                        : const Color(0xFF00A859),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 14,
+                                    ),
+                                  ),
+                                  onPressed: () => _markUsedAndAdvance(
+                                    activeCard,
+                                    safeIndex,
+                                    deck.length,
+                                    activeStep,
+                                  ),
+                                  icon: Icon(
+                                    isMarked
+                                        ? Icons.check_circle
+                                        : Icons.point_of_sale,
+                                  ),
+                                  label: Text(
+                                    isMarked
+                                        ? 'Użyta (do odświeżenia)'
+                                        : (activeStep != null
+                                            ? 'Użyto (→ ${AppFormatters.grosze(activeStep.remainingAfterGrosze)})'
+                                            : 'Użyto przy kasie'),
                                   ),
                                 ),
                               ),
-                              IconButton.filledTonal(
-                                onPressed: safeIndex < deck.length - 1
-                                    ? () => _pageController.nextPage(
-                                          duration:
-                                              const Duration(milliseconds: 220),
-                                          curve: Curves.easeOut,
-                                        )
-                                    : null,
-                                icon: const Icon(Icons.chevron_right),
-                              ),
                             ],
-                          ),
-                        ),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.white,
-                                side: const BorderSide(color: Colors.white38),
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 14),
-                              ),
-                              onPressed: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        WebViewQueueScreen.balanceRefresh(
-                                      controller: widget.controller,
-                                      cards: [activeCard],
-                                    ),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('Sprawdź saldo'),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            flex: 2,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: activeCard.needsRefresh
-                                    ? Colors.amber.shade700
-                                    : const Color(0xFF00A859),
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 14),
-                              ),
-                              onPressed: () =>
-                                  _markUsedAndAdvance(activeCard, deck.length),
-                              icon: Icon(
-                                activeCard.needsRefresh
-                                    ? Icons.check_circle
-                                    : Icons.point_of_sale,
-                              ),
-                              label: Text(
-                                activeCard.needsRefresh
-                                    ? 'Użyta (do odświeżenia)'
-                                    : 'Użyto przy kasie',
-                              ),
-                            ),
                           ),
                         ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ],
@@ -359,6 +587,189 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _CheckoutStepStrip extends StatefulWidget {
+  const _CheckoutStepStrip({
+    required this.deckLength,
+    required this.currentIndex,
+    required this.plannedSteps,
+    required this.markedIndices,
+    required this.cards,
+    required this.onJumpTo,
+  });
+
+  final int deckLength;
+  final int currentIndex;
+  final List<CardSpendStep>? plannedSteps;
+  final Set<int> markedIndices;
+  final List<GiftCard> cards;
+  final ValueChanged<int> onJumpTo;
+
+  @override
+  State<_CheckoutStepStrip> createState() => _CheckoutStepStripState();
+}
+
+class _CheckoutStepStripState extends State<_CheckoutStepStrip> {
+  final ScrollController _scrollCtrl = ScrollController();
+  List<GlobalKey> _itemKeys = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _syncKeys();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollActiveIntoView(animate: false);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _CheckoutStepStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.deckLength != widget.deckLength) {
+      _syncKeys();
+    }
+    if (oldWidget.currentIndex != widget.currentIndex ||
+        oldWidget.deckLength != widget.deckLength) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollActiveIntoView(animate: true);
+      });
+    }
+  }
+
+  void _syncKeys() {
+    _itemKeys = List<GlobalKey>.generate(
+      widget.deckLength,
+      (_) => GlobalKey(),
+    );
+  }
+
+  void _scrollActiveIntoView({required bool animate}) {
+    if (!mounted) return;
+    final idx = widget.currentIndex;
+    if (idx < 0 || idx >= _itemKeys.length) return;
+    final ctx = _itemKeys[idx].currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.5,
+      duration: animate ? const Duration(milliseconds: 220) : Duration.zero,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final plannedSteps = widget.plannedSteps;
+    final isMultiTx = plannedSteps != null &&
+        plannedSteps.any((s) => (s.totalTransactions ?? 1) > 1);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      alignment: Alignment.center,
+      child: SingleChildScrollView(
+        controller: _scrollCtrl,
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < widget.deckLength; i++) ...[
+              if (isMultiTx &&
+                  i > 0 &&
+                  i < plannedSteps.length &&
+                  plannedSteps[i].transactionIndex !=
+                      plannedSteps[i - 1].transactionIndex)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white12,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'ZAKUP ${plannedSteps[i].transactionIndex}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                ),
+              Builder(
+                key: _itemKeys[i],
+                builder: (_) {
+                  final active = i == widget.currentIndex;
+                  final step =
+                      (plannedSteps != null && i < plannedSteps.length)
+                          ? plannedSteps[i]
+                          : null;
+                  final done = step != null
+                      ? widget.markedIndices.contains(i)
+                      : widget.cards[i].needsRefresh;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => widget.onJumpTo(i),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: active ? 10 : 7,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: done
+                              ? const Color(0xFF00A859)
+                              : (active
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.14)),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (done)
+                              const Icon(
+                                Icons.check,
+                                size: 12,
+                                color: Colors.white,
+                              )
+                            else
+                              Text(
+                                '${i + 1}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: active
+                                      ? const Color(0xFF101814)
+                                      : Colors.white70,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -371,6 +782,7 @@ class _CheckoutCardPage extends StatelessWidget {
     this.totalSteps,
     required this.onCopyNumber,
     required this.onCopyPin,
+    required this.onZoomBarcode,
   });
 
   final GiftCard card;
@@ -379,6 +791,28 @@ class _CheckoutCardPage extends StatelessWidget {
   final int? totalSteps;
   final VoidCallback onCopyNumber;
   final VoidCallback onCopyPin;
+  final VoidCallback onZoomBarcode;
+
+  static Color _bannerColorForStep(CardSpendStep step) {
+    final tx = step.transactionIndex ?? 1;
+    if ((step.totalTransactions ?? 1) > 1) {
+      return switch (tx) {
+        1 => step.willZeroOut
+            ? const Color(0xFF008F4C)
+            : const Color(0xFF1B4332),
+        2 => step.willZeroOut
+            ? const Color(0xFF007791)
+            : const Color(0xFF164A5B),
+        3 => step.willZeroOut
+            ? const Color(0xFF6A1B9A)
+            : const Color(0xFF4A1B6D),
+        _ => const Color(0xFF283593),
+      };
+    }
+    return step.willZeroOut
+        ? const Color(0xFF00A859)
+        : const Color(0xFF1E3A2F);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -386,263 +820,521 @@ class _CheckoutCardPage extends StatelessWidget {
     final icon = ZabkaCardProfiles.iconFor(card.profileId, card.productScope);
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (plannedStep != null) ...[
-            Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: plannedStep!.willZeroOut
-                    ? const Color(0xFF00A859)
-                    : const Color(0xFF1E3A2F),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    stepIndex == 2 ? Icons.looks_two : Icons.looks_one,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Karta $stepIndex/$totalSteps: pobierze ${AppFormatters.grosze(plannedStep!.amountUsedGrosze)} '
-                      '${plannedStep!.willZeroOut ? '→ ZEJŚCIE DO 0,00 ZŁ!' : '→ zostanie ${AppFormatters.grosze(plannedStep!.remainingAfterGrosze)}'}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          // High-contrast barcode card on pure white for reliable laser/camera scanning.
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(22),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black38,
-                  blurRadius: 16,
-                  offset: Offset(0, 6),
-                ),
-              ],
-            ),
-            padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (plannedStep != null) ...[
+                Builder(
+                  builder: (_) {
+                    final step = plannedStep!;
+                    final isMultiTx = (step.totalTransactions ?? 1) > 1 &&
+                        step.transactionIndex != null;
+                    final isFirstOfLaterTx = isMultiTx &&
+                        (step.transactionIndex ?? 1) > 1 &&
+                        (step.stepInTransaction ?? 1) == 1;
+                    final cardPos = step.stepInTransaction ?? stepIndex ?? 1;
+                    final cardTotal = step.stepsInTransaction ?? totalSteps ?? 1;
+                    final stepIcon = switch (cardPos) {
+                      1 => Icons.looks_one,
+                      2 => Icons.looks_two,
+                      _ => Icons.credit_card,
+                    };
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
+                        horizontal: 14,
+                        vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(10),
+                        color: _bannerColorForStep(step),
+                        borderRadius: BorderRadius.circular(14),
                       ),
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(icon, size: 18, color: accent),
-                          const SizedBox(width: 6),
-                          Text(
-                            card.displayType,
-                            style: TextStyle(
-                              color: accent,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1),
+                            child: Icon(
+                              stepIcon,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (isFirstOfLaterTx)
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white24,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'NOWY PARAGON • ZAKUP ${step.transactionIndex}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                  ),
+                                if (isMultiTx)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 2),
+                                    child: Text(
+                                      'ZAKUP ${step.transactionIndex}/${step.totalTransactions}'
+                                      '${step.transactionTargetGrosze != null ? ' (${AppFormatters.grosze(step.transactionTargetGrosze!)})' : ''}'
+                                      ' • Karta $cardPos/$cardTotal',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 11,
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                  ),
+                                Text(
+                                  isMultiTx
+                                      ? 'Pobierze ${AppFormatters.grosze(step.amountUsedGrosze)} '
+                                          '${step.willZeroOut ? '→ ZEJŚCIE DO 0,00 ZŁ!' : '→ zostanie ${AppFormatters.grosze(step.remainingAfterGrosze)}'}'
+                                      : 'Karta $cardPos/$cardTotal: pobierze ${AppFormatters.grosze(step.amountUsedGrosze)} '
+                                          '${step.willZeroOut ? '→ ZEJŚCIE DO 0,00 ZŁ!' : '→ zostanie ${AppFormatters.grosze(step.remainingAfterGrosze)}'}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                if (step.isReusedFromPreviousTx)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 3),
+                                    child: Text(
+                                      '↻ Ta sama karta co w poprzednim zakupie (szac. saldo: ${AppFormatters.grosze(step.startingBalanceGrosze)})',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      card.formattedBalance,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: card.isDepleted
-                            ? Colors.red.shade700
-                            : const Color(0xFF006837),
-                      ),
+                    );
+                  },
+                ),
+              ],
+              // High-contrast barcode card on pure white for reliable laser/camera scanning.
+              Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black38,
+                      blurRadius: 16,
+                      offset: Offset(0, 6),
                     ),
                   ],
                 ),
-                if (card.customGroup != null &&
-                    card.customGroup!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Grupa: ${card.customGroup}',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Colors.black54,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                // Pure white quiet zone around CODE128 barcode
-                Container(
-                  color: Colors.white,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                  child: BarcodeWidget(
-                    barcode: Barcode.code128(),
-                    data: card.cardNumber,
-                    height: 112,
-                    drawText: false,
-                    color: Colors.black,
-                    backgroundColor: Colors.white,
-                    errorBuilder: (_, error) => Text(
-                      'Nie można wygenerować kodu: $error',
-                      style: const TextStyle(color: Colors.red),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                InkWell(
-                  onTap: onCopyNumber,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          card.formattedCardNumber,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.2,
-                            color: Colors.black87,
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(icon, size: 18, color: accent),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    card.displayType,
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        const Icon(Icons.copy, size: 16, color: Colors.black45),
-                      ],
-                    ),
-                  ),
-                ),
-                const Divider(height: 26),
-                InkWell(
-                  onTap: onCopyPin,
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF0F6F2),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: const Color(0xFF006837).withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        const Text(
-                          'PIN DO KASY',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.4,
-                            color: Colors.black54,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        const SizedBox(width: 10),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             Text(
-                              card.pin.split('').join(' '),
-                              style: const TextStyle(
-                                fontSize: 38,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 4,
-                                color: Color(0xFF004D28),
+                              card.formattedBalance,
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: card.isDepleted
+                                    ? Colors.red.shade700
+                                    : const Color(0xFF006837),
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            const Icon(
-                              Icons.copy,
-                              size: 20,
-                              color: Colors.black45,
-                            ),
+                            if (card.balanceIsEstimated)
+                              Text(
+                                'szacowane',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.orange.shade800,
+                                ),
+                              ),
                           ],
                         ),
                       ],
                     ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      card.expiresAt != null
-                          ? 'Ważna do: ${AppFormatters.date(card.expiresAt)}'
-                          : (card.expiresAtRaw != null
-                              ? 'Ważna do: ${card.expiresAtRaw}'
-                              : 'Ważność: nieznana'),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: card.isExpiringSoon || card.isExpired
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: card.isExpired
-                            ? Colors.red.shade700
-                            : (card.isExpiringSoon
-                                ? Colors.orange.shade800
-                                : Colors.black54),
+                    if (card.customGroup != null &&
+                        card.customGroup!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Grupa: ${card.customGroup}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.black54,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    // Pure white quiet zone around CODE128 barcode — tap to zoom fullscreen!
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: onZoomBarcode,
+                      child: Container(
+                        color: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 14,
+                        ),
+                        child: BarcodeWidget(
+                          barcode: Barcode.code128(),
+                          data: card.cardNumber,
+                          height: 112,
+                          drawText: false,
+                          color: Colors.black,
+                          backgroundColor: Colors.white,
+                          errorBuilder: (_, error) => Text(
+                            'Nie można wygenerować kodu: $error',
+                            style: const TextStyle(color: Colors.red),
+                          ),
+                        ),
                       ),
                     ),
-                    Text(
-                      'Sprawdzono: ${AppFormatters.date(card.lastCheckedAt, fallback: 'brak')}',
-                      style:
-                          const TextStyle(fontSize: 12, color: Colors.black45),
+                    const SizedBox(height: 6),
+                    InkWell(
+                      onTap: onCopyNumber,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                card.formattedCardNumber,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.2,
+                                  color: Colors.black87,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              const Icon(
+                                Icons.copy,
+                                size: 16,
+                                color: Colors.black45,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
+                    const Divider(height: 24),
+                    InkWell(
+                      onTap: onCopyPin,
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0F6F2),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFF006837)
+                                .withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            const Text(
+                              'PIN DO KASY',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.4,
+                                color: Colors.black54,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    card.pin.split('').join(' '),
+                                    style: const TextStyle(
+                                      fontSize: 38,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 4,
+                                      color: Color(0xFF004D28),
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  const Icon(
+                                    Icons.copy,
+                                    size: 20,
+                                    color: Colors.black45,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            card.expiresAt != null
+                                ? 'Ważna do: ${AppFormatters.date(card.expiresAt)}'
+                                : (card.expiresAtRaw != null
+                                    ? 'Ważna do: ${card.expiresAtRaw}'
+                                    : 'Ważność: nieznana'),
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: card.isExpiringSoon || card.isExpired
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: card.isExpired
+                                  ? Colors.red.shade700
+                                  : (card.isExpiringSoon
+                                      ? Colors.orange.shade800
+                                      : Colors.black54),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Sprawdzono: ${AppFormatters.date(card.lastCheckedAt, fallback: 'brak')}',
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.black45,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (card.notes != null && card.notes!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          card.notes!,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.black87,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (card.redeemInstruction != null &&
+                        card.redeemInstruction!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        card.redeemInstruction!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black54,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
-                if (card.notes != null && card.notes!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      card.notes!,
-                      style:
-                          const TextStyle(fontSize: 13, color: Colors.black87),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ManualSpendEstimateSheet extends StatefulWidget {
+  const _ManualSpendEstimateSheet({
+    required this.card,
+    required this.currentBalanceGrosze,
+  });
+
+  final GiftCard card;
+  final int currentBalanceGrosze;
+
+  @override
+  State<_ManualSpendEstimateSheet> createState() =>
+      _ManualSpendEstimateSheetState();
+}
+
+class _ManualSpendEstimateSheetState extends State<_ManualSpendEstimateSheet> {
+  final _spentCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _spentCtrl.dispose();
+    super.dispose();
+  }
+
+  int? get _parsedSpentGrosze =>
+      ZabkaHtmlParser.parseAmountToGrosze(_spentCtrl.text);
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final spent = _parsedSpentGrosze;
+    final computedRemaining = spent != null && spent > 0
+        ? (widget.currentBalanceGrosze - spent)
+            .clamp(0, widget.currentBalanceGrosze)
+        : null;
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Użyto karty przy kasie',
+              style: Theme.of(context)
+                  .textTheme
+                  .titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Obecne saldo: ${widget.card.formattedBalance}. Zaktualizuj je szacunkowo do czasu potwierdzenia na zabka.pl:',
+              style: TextStyle(fontSize: 13, color: colors.mutedText),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(context).pop(
+                (estimatedRemainingGrosze: 0),
+              ),
+              icon: const Icon(Icons.check_circle_outline),
+              label: const Text('Wyzerowano kartę (→ ~0,00 zł)'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).pop(
+                (estimatedRemainingGrosze: null),
+              ),
+              icon: const Icon(Icons.schedule),
+              label: const Text('Nie zmieniaj salda (tylko „Do odświeżenia”)'),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _spentCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'Albo wpisz wydaną kwotę',
+                      hintText: 'np. 12,50',
+                      suffixText: 'zł',
                     ),
                   ),
-                ],
-                if (card.redeemInstruction != null &&
-                    card.redeemInstruction!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    card.redeemInstruction!,
-                    style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.tonal(
+                  onPressed: computedRemaining == null
+                      ? null
+                      : () => Navigator.of(context).pop(
+                            (estimatedRemainingGrosze: computedRemaining),
+                          ),
+                  child: Text(
+                    computedRemaining != null
+                        ? '→ ~${AppFormatters.grosze(computedRemaining)}'
+                        : 'Odejmij',
                   ),
-                ],
+                ),
               ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

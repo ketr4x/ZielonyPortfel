@@ -118,9 +118,13 @@ class CardDetailScreen extends StatelessWidget {
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
+          body: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
               // Barcode & quick checkout card
               Card(
                 child: Padding(
@@ -145,10 +149,17 @@ class CardDetailScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'Sprawdzono: ${AppFormatters.dateTime(card.lastCheckedAt)}',
+                                  card.balanceIsEstimated
+                                      ? 'Saldo szacowane (do potwierdzenia na zabka.pl)'
+                                      : 'Sprawdzono: ${AppFormatters.dateTime(card.lastCheckedAt)}',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: colors.mutedText,
+                                    color: card.balanceIsEstimated
+                                        ? colors.warningText
+                                        : colors.mutedText,
+                                    fontWeight: card.balanceIsEstimated
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
                                   ),
                                 ),
                               ],
@@ -438,6 +449,8 @@ class CardDetailScreen extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+            ),
           ),
         );
       },

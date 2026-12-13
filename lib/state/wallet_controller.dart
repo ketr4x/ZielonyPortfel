@@ -33,6 +33,25 @@ enum CardGroupingMode {
   final String label;
 }
 
+enum CardSortMode {
+  smart('Domyślne (pilne + ważność)', 'Domyślne'),
+  balanceAsc('Saldo rosnąco (końcówki)', 'Saldo ↑'),
+  balanceDesc('Saldo malejąco', 'Saldo ↓'),
+  expiryAsc('Najbliższa ważność', 'Ważność'),
+  newestDesc('Najnowsze', 'Najnowsze');
+
+  const CardSortMode(this.label, this.shortLabel);
+  final String label;
+  final String shortLabel;
+
+  static CardSortMode fromName(String raw) {
+    for (final m in values) {
+      if (m.name == raw) return m;
+    }
+    return CardSortMode.smart;
+  }
+}
+
 class GamingcardsQueueState {
   const GamingcardsQueueState({
     this.isRunning = false,
@@ -113,8 +132,14 @@ class WalletController extends ChangeNotifier {
   CardGroupingMode _groupingMode = CardGroupingMode.profileType;
   CardGroupingMode get groupingMode => _groupingMode;
 
+  late CardSortMode _sortMode =
+      CardSortMode.fromName(settings.cardSortModeName);
+  CardSortMode get sortMode => _sortMode;
+
   String _searchQuery = '';
   String get searchQuery => _searchQuery;
+
+  late Set<String> _collapsedGroupKeys = settings.collapsedCardGroups;
 
   GamingcardsQueueState _gamingQueue = const GamingcardsQueueState();
   GamingcardsQueueState get gamingQueue => _gamingQueue;
@@ -156,6 +181,38 @@ class WalletController extends ChangeNotifier {
 
   List<GiftCard> get cardsNeedingRefresh =>
       _cards.where((c) => !c.isArchived && c.needsRefresh).toList();
+
+  List<GiftCard> get expiringSoonActiveCards {
+    final list = activeCards.where((c) => c.isExpiringSoon).toList();
+    list.sort((a, b) {
+      final expCmp = a.expiresAt!.compareTo(b.expiresAt!);
+      if (expCmp != 0) return expCmp;
+      return (a.balanceGrosze ?? 0).compareTo(b.balanceGrosze ?? 0);
+    });
+    return list;
+  }
+
+  int get expiringSoonBalanceGrosze => expiringSoonActiveCards.fold<int>(
+        0,
+        (acc, c) =>
+            acc +
+            (c.balanceGrosze != null && c.balanceGrosze! > 0
+                ? c.balanceGrosze!
+                : 0),
+      );
+
+  List<GiftCard> get unarchivedDepletedCards =>
+      _cards.where((c) => !c.isArchived && c.isDepleted).toList();
+
+  List<GiftCard> get verifiedDepletedCards => _cards
+      .where(
+        (c) =>
+            !c.isArchived &&
+            c.isDepleted &&
+            !c.balanceIsEstimated &&
+            !c.needsRefresh,
+      )
+      .toList();
 
   int get totalKnownActiveBalanceGrosze {
     var sum = 0;
@@ -213,9 +270,64 @@ class WalletController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setSortMode(CardSortMode mode) async {
+    if (_sortMode == mode) return;
+    _sortMode = mode;
+    notifyListeners();
+    await settings.setCardSortModeName(mode.name);
+  }
+
   void setSearchQuery(String query) {
     _searchQuery = query;
     notifyListeners();
+  }
+
+  String _collapseStorageKey(String groupName) =>
+      '${_groupingMode.name}::$groupName';
+
+  /// Returns true when [groupName] should be rendered collapsed.
+  /// While a search query is active, groups temporarily expand so matches are never hidden.
+  bool isGroupCollapsed(String groupName) {
+    if (_searchQuery.trim().isNotEmpty) return false;
+    return _collapsedGroupKeys.contains(_collapseStorageKey(groupName));
+  }
+
+  bool areAllGroupsCollapsed(Iterable<String> groupNames) {
+    final names = groupNames.toList();
+    if (names.isEmpty) return false;
+    return names.every(isGroupCollapsed);
+  }
+
+  int collapsedCountIn(Iterable<String> groupNames) =>
+      groupNames.where(isGroupCollapsed).length;
+
+  Future<void> toggleGroupCollapsed(String groupName) async {
+    final key = _collapseStorageKey(groupName);
+    final next = Set<String>.of(_collapsedGroupKeys);
+    if (!next.remove(key)) {
+      next.add(key);
+    }
+    _collapsedGroupKeys = next;
+    notifyListeners();
+    await settings.setCollapsedCardGroups(next);
+  }
+
+  Future<void> setAllGroupsCollapsed(
+    Iterable<String> groupNames,
+    bool collapsed,
+  ) async {
+    final next = Set<String>.of(_collapsedGroupKeys);
+    for (final name in groupNames) {
+      final key = _collapseStorageKey(name);
+      if (collapsed) {
+        next.add(key);
+      } else {
+        next.remove(key);
+      }
+    }
+    _collapsedGroupKeys = next;
+    notifyListeners();
+    await settings.setCollapsedCardGroups(next);
   }
 
   List<GiftCard> get filteredCards {
@@ -247,23 +359,59 @@ class WalletController extends ChangeNotifier {
           (card.promoCodeValue?.toLowerCase().contains(q) ?? false);
     }).toList();
 
-    filtered.sort((a, b) {
-      // Prioritize cards flagged as needing refresh, then expiring soonest, then highest balance.
-      if (a.needsRefresh != b.needsRefresh) {
-        return a.needsRefresh ? -1 : 1;
-      }
-      if (a.expiresAt != null && b.expiresAt != null) {
-        final cmp = a.expiresAt!.compareTo(b.expiresAt!);
-        if (cmp != 0) return cmp;
-      } else if (a.expiresAt != null) {
-        return -1;
-      } else if (b.expiresAt != null) {
-        return 1;
-      }
-      return (b.balanceGrosze ?? -1).compareTo(a.balanceGrosze ?? -1);
-    });
+    filtered.sort(_compareCardsForSortMode);
 
     return filtered;
+  }
+
+  int _compareCardsForSortMode(GiftCard a, GiftCard b) {
+    int cmpExpiry(GiftCard x, GiftCard y) {
+      if (x.expiresAt != null && y.expiresAt != null) {
+        return x.expiresAt!.compareTo(y.expiresAt!);
+      }
+      if (x.expiresAt != null) return -1;
+      if (y.expiresAt != null) return 1;
+      return 0;
+    }
+
+    switch (_sortMode) {
+      case CardSortMode.smart:
+        if (a.needsRefresh != b.needsRefresh) {
+          return a.needsRefresh ? -1 : 1;
+        }
+        final expCmp = cmpExpiry(a, b);
+        if (expCmp != 0) return expCmp;
+        return (b.balanceGrosze ?? -1).compareTo(a.balanceGrosze ?? -1);
+
+      case CardSortMode.balanceAsc:
+        final aBal = a.balanceGrosze;
+        final bBal = b.balanceGrosze;
+        if (aBal != null && bBal != null) {
+          if (aBal != bBal) return aBal.compareTo(bBal);
+        } else if (aBal != null) {
+          return -1;
+        } else if (bBal != null) {
+          return 1;
+        }
+        return cmpExpiry(a, b);
+
+      case CardSortMode.balanceDesc:
+        final aBal = a.balanceGrosze ?? -1;
+        final bBal = b.balanceGrosze ?? -1;
+        if (aBal != bBal) return bBal.compareTo(aBal);
+        return cmpExpiry(a, b);
+
+      case CardSortMode.expiryAsc:
+        final expCmp = cmpExpiry(a, b);
+        if (expCmp != 0) return expCmp;
+        return (a.balanceGrosze ?? 999999999)
+            .compareTo(b.balanceGrosze ?? 999999999);
+
+      case CardSortMode.newestDesc:
+        final createdCmp = b.createdAt.compareTo(a.createdAt);
+        if (createdCmp != 0) return createdCmp;
+        return (b.id ?? 0).compareTo(a.id ?? 0);
+    }
   }
 
   Map<String, List<GiftCard>> get groupedFilteredCards {
@@ -375,11 +523,41 @@ class WalletController extends ChangeNotifier {
   }
 
   /// Quick checkout action: marks card as just used at register and queues it for balance refresh.
-  Future<void> markCardUsedAtCheckout(int cardId) async {
+  /// When [estimatedRemainingGrosze] is provided, immediately updates the local balance as estimated
+  /// so subsequent calculator runs do not re-suggest already-spent funds.
+  Future<void> markCardUsedAtCheckout(
+    int cardId, {
+    int? estimatedRemainingGrosze,
+  }) async {
+    final clampedEstimate = estimatedRemainingGrosze != null
+        ? (estimatedRemainingGrosze < 0 ? 0 : estimatedRemainingGrosze)
+        : null;
     await db.updateGiftCardEditableFields(
       id: cardId,
+      balanceGrosze: clampedEstimate,
+      balanceIsEstimated: clampedEstimate != null ? true : null,
       needsRefresh: true,
       markedUsedAt: DateTime.now(),
+    );
+    await reloadAll();
+    _triggerAutoBackup();
+  }
+
+  /// Restores a card's prior balance & refresh flags (e.g. from Checkout Undo SnackBar).
+  Future<void> restoreCardCheckoutState({
+    required int cardId,
+    required int? previousBalanceGrosze,
+    required bool previousBalanceIsEstimated,
+    required bool previousNeedsRefresh,
+    required DateTime? previousMarkedUsedAt,
+  }) async {
+    await db.updateGiftCardEditableFields(
+      id: cardId,
+      balanceGrosze: previousBalanceGrosze,
+      balanceIsEstimated: previousBalanceIsEstimated,
+      needsRefresh: previousNeedsRefresh,
+      markedUsedAt: previousMarkedUsedAt,
+      clearMarkedUsedAt: previousMarkedUsedAt == null,
     );
     await reloadAll();
     _triggerAutoBackup();
@@ -403,6 +581,58 @@ class WalletController extends ChangeNotifier {
     _triggerAutoBackup();
   }
 
+  Future<int> setCardsArchivedBatch(
+    Iterable<int> cardIds,
+    bool archived,
+  ) async {
+    var count = 0;
+    for (final id in cardIds) {
+      await db.updateGiftCardEditableFields(
+        id: id,
+        isArchived: archived,
+      );
+      count++;
+    }
+    if (count > 0) {
+      await reloadAll();
+      _triggerAutoBackup();
+    }
+    return count;
+  }
+
+  Future<int> setCardsGroupBatch(
+    Iterable<int> cardIds,
+    String? customGroup,
+  ) async {
+    final trimmed = customGroup?.trim();
+    final clear = trimmed == null || trimmed.isEmpty;
+    var count = 0;
+    for (final id in cardIds) {
+      await db.updateGiftCardEditableFields(
+        id: id,
+        customGroup: clear ? null : trimmed,
+        clearCustomGroup: clear,
+      );
+      count++;
+    }
+    if (count > 0) {
+      await reloadAll();
+      _triggerAutoBackup();
+    }
+    return count;
+  }
+
+  /// Archives unarchived depleted (0,00 zł) cards in a single tap.
+  /// By default skips cards whose 0,00 zł balance is still only estimated/unverified
+  /// so they stay in the balance refresh queue until confirmed.
+  Future<int> archiveAllDepletedCards({bool includeEstimated = false}) async {
+    final targets = includeEstimated
+        ? unarchivedDepletedCards
+        : verifiedDepletedCards;
+    final ids = targets.map((c) => c.id).whereType<int>().toList();
+    return setCardsArchivedBatch(ids, true);
+  }
+
   Future<void> permanentlyDeleteCard(int cardId) async {
     await db.permanentlyDeleteGiftCard(cardId);
     await reloadAll();
@@ -423,6 +653,7 @@ class WalletController extends ChangeNotifier {
       expiresAtRaw: parsed.expiresAtRaw,
       details: parsed.details,
       events: parsed.events,
+      autoArchiveIfDepleted: settings.autoArchiveDepleted,
     );
     await reloadAll();
     _triggerAutoBackup();
@@ -769,6 +1000,18 @@ class WalletController extends ChangeNotifier {
 
   Future<void> setCheckoutMaxBrightness(bool enabled) async {
     await settings.setCheckoutMaxBrightness(enabled);
+    notifyListeners();
+  }
+
+  Future<void> setAutoArchiveDepleted(bool enabled) async {
+    await settings.setAutoArchiveDepleted(enabled);
+    notifyListeners();
+  }
+
+  int get plannerTransactionCount => settings.plannerTransactionCount;
+
+  Future<void> setPlannerTransactionCount(int count) async {
+    await settings.setPlannerTransactionCount(count);
     notifyListeners();
   }
 

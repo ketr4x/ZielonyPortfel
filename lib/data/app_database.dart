@@ -13,7 +13,7 @@ class AppDatabase implements WalletRepository {
   AppDatabase({Database? testDatabase}) : _db = testDatabase;
 
   static const _dbName = 'zielony_portfel.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _db;
 
@@ -36,6 +36,11 @@ class AppDatabase implements WalletRepository {
         if (oldVersion < 2) {
           await db.execute(
             "ALTER TABLE promo_codes ADD COLUMN failed_campaigns TEXT NOT NULL DEFAULT ''",
+          );
+        }
+        if (oldVersion < 3) {
+          await db.execute(
+            'ALTER TABLE gift_cards ADD COLUMN balance_is_estimated INTEGER NOT NULL DEFAULT 0',
           );
         }
       },
@@ -72,6 +77,7 @@ class AppDatabase implements WalletRepository {
         custom_group TEXT,
         notes TEXT,
         balance_grosze INTEGER,
+        balance_is_estimated INTEGER NOT NULL DEFAULT 0,
         expires_at TEXT,
         expires_at_raw TEXT,
         last_checked_at TEXT,
@@ -437,6 +443,9 @@ class AppDatabase implements WalletRepository {
       customGroup: incoming.customGroup ?? existing.customGroup,
       notes: incoming.notes ?? existing.notes,
       balanceGrosze: incoming.balanceGrosze ?? existing.balanceGrosze,
+      balanceIsEstimated: incoming.balanceGrosze != null
+          ? incoming.balanceIsEstimated
+          : existing.balanceIsEstimated,
       expiresAt: incoming.expiresAt ?? existing.expiresAt,
       expiresAtRaw: incoming.expiresAtRaw ?? existing.expiresAtRaw,
       lastCheckedAt: incoming.lastCheckedAt ?? existing.lastCheckedAt,
@@ -471,6 +480,8 @@ class AppDatabase implements WalletRepository {
     bool clearCustomGroup = false,
     String? notes,
     bool clearNotes = false,
+    int? balanceGrosze,
+    bool? balanceIsEstimated,
     bool? needsRefresh,
     DateTime? markedUsedAt,
     bool clearMarkedUsedAt = false,
@@ -492,6 +503,10 @@ class AppDatabase implements WalletRepository {
     } else if (notes != null) {
       values['notes'] = notes;
     }
+    if (balanceGrosze != null) values['balance_grosze'] = balanceGrosze;
+    if (balanceIsEstimated != null) {
+      values['balance_is_estimated'] = balanceIsEstimated ? 1 : 0;
+    }
     if (needsRefresh != null) values['needs_refresh'] = needsRefresh ? 1 : 0;
     if (clearMarkedUsedAt) {
       values['marked_used_at'] = null;
@@ -512,6 +527,7 @@ class AppDatabase implements WalletRepository {
     required String? expiresAtRaw,
     required List<CardDetailEntry> details,
     required List<CardOperationEvent> events,
+    bool autoArchiveIfDepleted = false,
   }) async {
     final db = await database;
     final normalized = cardNumber.replaceAll(RegExp(r'\D'), '');
@@ -520,8 +536,13 @@ class AppDatabase implements WalletRepository {
     final existing = await getGiftCardByNumber(normalized);
     if (existing == null) return;
 
+    final nextBalance = balanceGrosze ?? existing.balanceGrosze;
+    final shouldAutoArchive =
+        autoArchiveIfDepleted && balanceGrosze != null && balanceGrosze <= 0;
+
     final updated = existing.copyWith(
-      balanceGrosze: balanceGrosze ?? existing.balanceGrosze,
+      balanceGrosze: nextBalance,
+      balanceIsEstimated: false,
       profileId: (profileId != null && profileId.isNotEmpty)
           ? profileId
           : existing.profileId,
@@ -529,6 +550,7 @@ class AppDatabase implements WalletRepository {
       expiresAtRaw: expiresAtRaw ?? existing.expiresAtRaw,
       lastCheckedAt: now,
       needsRefresh: false,
+      isArchived: shouldAutoArchive ? true : existing.isArchived,
       details: details.isNotEmpty ? details : existing.details,
       events: events.isNotEmpty ? events : existing.events,
       updatedAt: now,

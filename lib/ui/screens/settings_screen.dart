@@ -36,9 +36,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         return Scaffold(
           appBar: AppBar(title: const Text('Ustawienia')),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
+          body: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
               // Appearance / Dark Mode
               const _SectionTitle('Wygląd'),
               Card(
@@ -243,17 +247,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 18),
 
-              // Checkout settings
-              _SectionTitle('Tryb kasy'),
+              // Checkout & wallet automation settings
+              const _SectionTitle('Tryb kasy i portfel'),
               Card(
-                child: SwitchListTile(
-                  secondary: const Icon(Icons.brightness_high),
-                  title: const Text('Maksymalna jasność przy kasie'),
-                  subtitle: const Text(
-                    'Automatycznie podbija jasność ekranu i nie wygasza go podczas pokazywania kodu kreskowego.',
-                  ),
-                  value: settings.checkoutMaxBrightness,
-                  onChanged: ctrl.setCheckoutMaxBrightness,
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      secondary: const Icon(Icons.brightness_high),
+                      title: const Text('Maksymalna jasność przy kasie'),
+                      subtitle: const Text(
+                        'Automatycznie podbija jasność ekranu i nie wygasza go podczas pokazywania kodu kreskowego.',
+                      ),
+                      value: settings.checkoutMaxBrightness,
+                      onChanged: ctrl.setCheckoutMaxBrightness,
+                    ),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.archive_outlined),
+                      title: const Text('Auto-archiwizacja kart 0,00 zł'),
+                      subtitle: const Text(
+                        'Po potwierdzeniu salda 0,00 zł na zabka.pl automatycznie przenosi kartę do archiwum.',
+                      ),
+                      value: settings.autoArchiveDepleted,
+                      onChanged: ctrl.setAutoArchiveDepleted,
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 18),
@@ -317,6 +335,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 16),
             ],
+          ),
+            ),
           ),
         );
       },

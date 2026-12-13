@@ -1,9 +1,15 @@
+import 'package:barcode_widget/barcode_widget.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:zabka_wallet/data/promo_product_catalog.dart';
 import 'package:zabka_wallet/main.dart';
 import 'package:zabka_wallet/services/backup_service.dart';
+import 'package:zabka_wallet/services/card_optimizer.dart';
 import 'package:zabka_wallet/services/settings_service.dart';
 import 'package:zabka_wallet/state/wallet_controller.dart';
+import 'package:zabka_wallet/ui/screens/checkout_screen.dart';
+import 'package:zabka_wallet/ui/screens/payment_planner_screen.dart';
 
 import 'in_memory_wallet_repository.dart';
 
@@ -31,6 +37,333 @@ void main() {
     expect(find.text('Kody'), findsOneWidget);
     expect(find.text('Kasa'), findsAtLeastNWidgets(1));
     expect(find.text('Ustawienia'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets('CardsScreen collapses/expands categories, AppBar search and persists state',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 2200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    await controller.addOrUpdateManualCard(
+      cardNumber: '6012000000001111',
+      pin: '1111',
+      productScope: '7Days',
+      balanceGrosze: 2000,
+    );
+    await controller.addOrUpdateManualCard(
+      cardNumber: '6012000000002222',
+      pin: '2222',
+      productScope: 'Gamingcards',
+      balanceGrosze: 3000,
+    );
+
+    await tester.pumpWidget(ZabkaWalletApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Both masked card numbers are initially visible.
+    expect(find.textContaining('•••• 1111'), findsOneWidget);
+    expect(find.textContaining('•••• 2222'), findsOneWidget);
+
+    // Tap the 7Days category header to collapse it.
+    final sevenDaysLabel = PromoCatalogId.sevenDaysGaming.shortLabel;
+    await tester.tap(find.textContaining('$sevenDaysLabel (1)'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('•••• 1111'), findsNothing);
+    expect(find.textContaining('•••• 2222'), findsOneWidget);
+    expect(controller.isGroupCollapsed(sevenDaysLabel), isTrue);
+
+    // Collapse all button hides the remaining category too.
+    await tester.tap(find.text('Schowaj wszystkie'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('•••• 2222'), findsNothing);
+    expect(find.text('Pokaż wszystkie'), findsOneWidget);
+
+    // Open collapsible AppBar search — search temporarily reveals matching cards.
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '1111');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('•••• 1111'), findsOneWidget);
+
+    // Closing search restores collapsed state.
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('•••• 1111'), findsNothing);
+
+    // Contextual empty state for "Do odświeżenia" filter.
+    await tester.tap(find.text('Do odświeżenia'));
+    await tester.pumpAndSettle();
+    expect(find.text('Wszystkie salda są aktualne'), findsOneWidget);
+
+    // Persisted in SettingsService across a new controller instance.
+    final controller2 = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    expect(controller2.isGroupCollapsed(sevenDaysLabel), isTrue);
+    controller2.dispose();
+    controller.dispose();
+  });
+
+  testWidgets('PaymentPlannerScreen optimizes 2 consecutive transactions & remembers count',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    for (var i = 1; i <= 3; i++) {
+      await controller.addOrUpdateManualCard(
+        cardNumber: '601200000000000$i',
+        pin: '1234',
+        productScope: '7Days',
+        balanceGrosze: 2000,
+      );
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PaymentPlannerScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Switch to 2 consecutive purchases (also persisted in settings!)
+    await tester.tap(find.text('2'));
+    await tester.pumpAndSettle();
+    expect(controller.plannerTransactionCount, 2);
+
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+
+    await tester.enterText(fields.at(0), '30');
+    await tester.enterText(fields.at(1), '30');
+    await tester.pumpAndSettle();
+
+    // Scroll down to verify full plan card
+    await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+    await tester.pumpAndSettle();
+
+    expect(find.text('NAJLEPSZY WYBÓR'), findsOneWidget);
+    expect(find.text('Zeruje 3 karty!'), findsOneWidget);
+    expect(find.text('↻ Ponowne użycie karty'), findsOneWidget);
+    expect(find.text('ta sama karta'), findsAtLeastNWidgets(1));
+
+    controller.dispose();
+  });
+
+  testWidgets('CardsScreen shows expiring banner, sort menu, bulk selection & Z Fold wide grid',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1600, 1800);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    await controller.addOrUpdateManualCard(
+      cardNumber: '6012000000001111',
+      pin: '1111',
+      productScope: '7Days',
+      balanceGrosze: 2000,
+      expiresAt: DateTime.now().add(const Duration(days: 4)),
+    );
+    await controller.addOrUpdateManualCard(
+      cardNumber: '6012000000002222',
+      pin: '2222',
+      productScope: '7Days',
+      balanceGrosze: 500,
+      expiresAt: DateTime.now().add(const Duration(days: 60)),
+    );
+
+    await tester.pumpWidget(ZabkaWalletApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Expiring soon banner is visible with 1 card (20,00 zł)
+    expect(
+      find.textContaining('Wygasają wkrótce: 1 karta (20,00 zł)'),
+      findsOneWidget,
+    );
+
+    // Sort menu switches sort mode
+    await tester.tap(find.textContaining('Sortuj:'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saldo rosnąco (końcówki)'));
+    await tester.pumpAndSettle();
+    expect(controller.sortMode, CardSortMode.balanceAsc);
+    expect(find.text('Sortuj: Saldo ↑'), findsOneWidget);
+
+    // Long press enters bulk selection mode and shows bottom action bar
+    await tester.longPress(find.textContaining('•••• 1111'));
+    await tester.pumpAndSettle();
+    expect(find.text('Zaznaczono: 1'), findsOneWidget);
+    expect(find.text('Archiwizuj'), findsOneWidget);
+
+    await tester.tap(find.text('Archiwizuj'));
+    await tester.pumpAndSettle();
+    expect(controller.activeCards.length, 1);
+
+    controller.dispose();
+  });
+
+  testWidgets('CheckoutScreen deducts planned step balance immediately with Undo and supports barcode zoom',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    final card = await controller.addOrUpdateManualCard(
+      cardNumber: '6012000000003333',
+      pin: '3333',
+      productScope: 'Gamingcards',
+      balanceGrosze: 3000,
+    );
+
+    final step = CardSpendStep(
+      card: card,
+      amountUsedGrosze: 2000,
+      remainingAfterGrosze: 1000,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CheckoutScreen(
+          controller: controller,
+          initialCards: [card],
+          plannedSteps: [step],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tap barcode directly to verify fullscreen zoom modal opens cleanly (without visible icon)
+    expect(find.byIcon(Icons.fullscreen), findsNothing);
+    await tester.tap(find.byType(BarcodeWidget));
+    await tester.pumpAndSettle();
+    expect(find.text('Dotknij dowolne miejsce, aby wrócić'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Użyto (→ 10,00 zł)'));
+    await tester.pumpAndSettle();
+
+    final afterUse = controller.cards.firstWhere((c) => c.id == card.id);
+    expect(afterUse.balanceGrosze, 1000);
+    expect(afterUse.balanceIsEstimated, isTrue);
+    expect(afterUse.needsRefresh, isTrue);
+
+    // Tap Undo in SnackBar
+    await tester.tap(find.text('Cofnij'));
+    await tester.pumpAndSettle();
+
+    final afterUndo = controller.cards.firstWhere((c) => c.id == card.id);
+    expect(afterUndo.balanceGrosze, 3000);
+    expect(afterUndo.balanceIsEstimated, isFalse);
+
+    controller.dispose();
+  });
+
+  testWidgets('CheckoutScreen step strip auto-scrolls to follow active card past #15',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(720, 1400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    for (var i = 1; i <= 20; i++) {
+      await controller.addOrUpdateManualCard(
+        cardNumber: '601200000000${i.toString().padLeft(4, '0')}',
+        pin: '1234',
+        productScope: '7Days',
+        balanceGrosze: 2000,
+      );
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CheckoutScreen(
+          controller: controller,
+          initialCards: controller.activeCards,
+          initialCardId: controller.activeCards[17].id, // card #18
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Card #18 pill should be scrolled into the visible viewport (< 360 logical width)
+    final pill18 = find.text('18');
+    expect(pill18, findsOneWidget);
+    final rect18 = tester.getRect(pill18);
+    expect(rect18.left, greaterThanOrEqualTo(0));
+    expect(rect18.right, lessThanOrEqualTo(360));
 
     controller.dispose();
   });

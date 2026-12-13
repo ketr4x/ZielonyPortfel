@@ -72,6 +72,8 @@ abstract class WalletRepository {
     bool clearCustomGroup = false,
     String? notes,
     bool clearNotes = false,
+    int? balanceGrosze,
+    bool? balanceIsEstimated,
     bool? needsRefresh,
     DateTime? markedUsedAt,
     bool clearMarkedUsedAt = false,
@@ -85,6 +87,7 @@ abstract class WalletRepository {
     required String? expiresAtRaw,
     required List<CardDetailEntry> details,
     required List<CardOperationEvent> events,
+    bool autoArchiveIfDepleted = false,
   });
   Future<void> permanentlyDeleteGiftCard(int id);
 

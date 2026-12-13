@@ -12,6 +12,10 @@ class SettingsService {
   static const _keyCheckoutMaxBrightness = 'checkout_max_brightness';
   static const _keyGamingDelayMs = 'gaming_request_delay_ms';
   static const _keyThemeMode = 'theme_mode';
+  static const _keyCollapsedCardGroups = 'collapsed_card_groups';
+  static const _keyCardSortMode = 'card_sort_mode';
+  static const _keyAutoArchiveDepleted = 'auto_archive_depleted';
+  static const _keyPlannerTxCount = 'planner_tx_count';
 
   final SharedPreferences _prefs;
 
@@ -87,5 +91,34 @@ class SettingsService {
       ThemeMode.system => 'system',
     };
     await _prefs.setString(_keyThemeMode, value);
+  }
+
+  Set<String> get collapsedCardGroups =>
+      (_prefs.getStringList(_keyCollapsedCardGroups) ?? const <String>[])
+          .toSet();
+
+  Future<void> setCollapsedCardGroups(Set<String> keys) async {
+    final sorted = keys.toList()..sort();
+    await _prefs.setStringList(_keyCollapsedCardGroups, sorted);
+  }
+
+  String get cardSortModeName => _prefs.getString(_keyCardSortMode) ?? 'smart';
+
+  Future<void> setCardSortModeName(String modeName) async {
+    await _prefs.setString(_keyCardSortMode, modeName);
+  }
+
+  bool get autoArchiveDepleted =>
+      _prefs.getBool(_keyAutoArchiveDepleted) ?? false;
+
+  Future<void> setAutoArchiveDepleted(bool value) async {
+    await _prefs.setBool(_keyAutoArchiveDepleted, value);
+  }
+
+  int get plannerTransactionCount =>
+      (_prefs.getInt(_keyPlannerTxCount) ?? 1).clamp(1, 4);
+
+  Future<void> setPlannerTransactionCount(int count) async {
+    await _prefs.setInt(_keyPlannerTxCount, count.clamp(1, 4));
   }
 }
