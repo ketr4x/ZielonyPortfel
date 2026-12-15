@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../data/promo_product_catalog.dart';
 import '../data/wallet_repository.dart';
 import '../models/card_group.dart';
 import '../models/gift_card.dart';
@@ -9,11 +10,13 @@ import '../models/promo_code.dart';
 import '../services/backup_service.dart';
 import '../services/gamingcards_api.dart';
 import '../services/native_bridge.dart';
+import '../services/pepsi_promo_api.dart';
 import '../services/settings_service.dart';
 import '../services/zabka_html_parser.dart';
 
 enum CardFilterMode {
   active('Aktywne'),
+  vouchers('Bony'),
   needsRefresh('Do odświeżenia'),
   depleted('Zużyte (0 zł)'),
   archived('Archiwum'),
@@ -107,12 +110,25 @@ class WalletController extends ChangeNotifier {
     required this.settings,
     required this.backupService,
     GamingcardsApiClient? gamingcardsApi,
-  }) : _gamingcardsApi = gamingcardsApi ?? GamingcardsApiClient();
+    PepsiPromoApiClient? pepsiPromoApi,
+  })  : _gamingcardsApi = gamingcardsApi ?? GamingcardsApiClient(),
+        _pepsiPromoApi = pepsiPromoApi ?? PepsiPromoApiClient();
+
+  static const int pepsiDailyLimit = 10;
+  static final DateTime pepsiPullTabRetentionUntil = DateTime(2026, 12, 30);
 
   final WalletRepository db;
   final SettingsService settings;
   final BackupService backupService;
   final GamingcardsApiClient _gamingcardsApi;
+  final PepsiPromoApiClient _pepsiPromoApi;
+
+  PepsiParticipationStatus? _pepsiParticipationStatus;
+  PepsiParticipationStatus? get pepsiParticipationStatus =>
+      _pepsiParticipationStatus;
+
+  bool _isCheckingPepsiStatus = false;
+  bool get isCheckingPepsiStatus => _isCheckingPepsiStatus;
 
   bool _isLoading = true;
   bool get isLoading => _isLoading;
@@ -179,8 +195,35 @@ class WalletController extends ChangeNotifier {
   List<GiftCard> get activeCards =>
       _cards.where((c) => !c.isArchived && !c.isDepleted).toList();
 
-  List<GiftCard> get cardsNeedingRefresh =>
-      _cards.where((c) => !c.isArchived && c.needsRefresh).toList();
+  List<GiftCard> get activeVouchers =>
+      activeCards.where((c) => c.isVoucher).toList();
+
+  List<GiftCard> get activeGiftCards =>
+      activeCards.where((c) => !c.isVoucher).toList();
+
+  /// Distinct voucher promotion names: built-in presets first, followed by any
+  /// custom promotion names the user has previously added.
+  List<String> get knownVoucherPromotions {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final cat in PromoCatalogId.voucherCatalogs) {
+      if (seen.add(cat.title.toLowerCase())) {
+        result.add(cat.title);
+      }
+    }
+    for (final card in _cards) {
+      if (!card.isVoucher) continue;
+      final scope = card.productScope?.trim();
+      if (scope != null && scope.isNotEmpty && seen.add(scope.toLowerCase())) {
+        result.add(scope);
+      }
+    }
+    return result;
+  }
+
+  List<GiftCard> get cardsNeedingRefresh => _cards
+      .where((c) => !c.isArchived && c.supportsBalanceRefresh && c.needsRefresh)
+      .toList();
 
   List<GiftCard> get expiringSoonActiveCards {
     final list = activeCards.where((c) => c.isExpiringSoon).toList();
@@ -337,8 +380,17 @@ class WalletController extends ChangeNotifier {
         case CardFilterMode.active:
           if (card.isArchived || card.isDepleted) return false;
           break;
+        case CardFilterMode.vouchers:
+          if (card.isArchived || card.isDepleted || !card.isVoucher) {
+            return false;
+          }
+          break;
         case CardFilterMode.needsRefresh:
-          if (card.isArchived || !card.needsRefresh) return false;
+          if (card.isArchived ||
+              !card.supportsBalanceRefresh ||
+              !card.needsRefresh) {
+            return false;
+          }
           break;
         case CardFilterMode.depleted:
           if (card.isArchived || !card.isDepleted) return false;
@@ -446,9 +498,10 @@ class WalletController extends ChangeNotifier {
   }
 
   /// Returns cards ordered for balance refreshing (flagged first, then never checked, then oldest checked).
+  /// Single-use discount vouchers are excluded because zabka.pl/karta-zabka only checks gift cards.
   List<GiftCard> buildBalanceRefreshQueue({bool onlyFlaggedOrUnknown = false}) {
     final candidates = _cards.where((c) {
-      if (c.isArchived) return false;
+      if (c.isArchived || !c.supportsBalanceRefresh) return false;
       if (onlyFlaggedOrUnknown) {
         return c.needsRefresh || c.balanceGrosze == null;
       }
@@ -500,6 +553,65 @@ class WalletController extends ChangeNotifier {
     return saved;
   }
 
+  Future<({int added, int updated})> addVouchersBatch({
+    required List<String> codes,
+    required String promotionName,
+    int? valueGrosze,
+    DateTime? expiresAt,
+    String? customGroup,
+    String? notes,
+    String? redeemInstruction,
+  }) async {
+    final now = DateTime.now();
+    final scope = promotionName.trim().isEmpty
+        ? 'Bon rabatowy Żabka'
+        : promotionName.trim();
+    final trimmedGroup =
+        (customGroup?.trim().isEmpty ?? true) ? null : customGroup!.trim();
+    final trimmedNotes = (notes?.trim().isEmpty ?? true) ? null : notes!.trim();
+    final instruction = (redeemInstruction?.trim().isEmpty ?? true)
+        ? PromoProductCatalog.defaultVoucherRedeemRules
+        : redeemInstruction!.trim();
+
+    var added = 0;
+    var updated = 0;
+    final seen = <String>{};
+
+    for (final raw in codes) {
+      final normalized = GiftCard.normalizeIdentifier(raw, CardKind.voucher);
+      if (normalized.length < 4 || !seen.add(normalized)) continue;
+      final existing = await db.getGiftCardByNumber(normalized);
+      await db.upsertGiftCard(
+        GiftCard(
+          cardKind: CardKind.voucher,
+          cardNumber: normalized,
+          pin: '',
+          productScope: scope,
+          customGroup: trimmedGroup,
+          notes: trimmedNotes,
+          balanceGrosze: valueGrosze,
+          balanceIsEstimated: false,
+          expiresAt: expiresAt,
+          needsRefresh: false,
+          redeemInstruction: instruction,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      if (existing == null) {
+        added++;
+      } else {
+        updated++;
+      }
+    }
+
+    if (added > 0 || updated > 0) {
+      await reloadAll();
+      _triggerAutoBackup();
+    }
+    return (added: added, updated: updated);
+  }
+
   Future<void> updateCardDetails({
     required int cardId,
     String? pin,
@@ -508,6 +620,14 @@ class WalletController extends ChangeNotifier {
     bool clearCustomGroup = false,
     String? notes,
     bool clearNotes = false,
+    int? balanceGrosze,
+    bool? balanceIsEstimated,
+    DateTime? expiresAt,
+    bool clearExpiresAt = false,
+    String? expiresAtRaw,
+    bool clearExpiresAtRaw = false,
+    String? redeemInstruction,
+    bool clearRedeemInstruction = false,
   }) async {
     await db.updateGiftCardEditableFields(
       id: cardId,
@@ -517,6 +637,29 @@ class WalletController extends ChangeNotifier {
       clearCustomGroup: clearCustomGroup,
       notes: notes,
       clearNotes: clearNotes,
+      balanceGrosze: balanceGrosze,
+      balanceIsEstimated: balanceIsEstimated,
+      expiresAt: expiresAt,
+      clearExpiresAt: clearExpiresAt,
+      expiresAtRaw: expiresAtRaw,
+      clearExpiresAtRaw: clearExpiresAtRaw,
+      redeemInstruction: redeemInstruction,
+      clearRedeemInstruction: clearRedeemInstruction,
+    );
+    await reloadAll();
+    _triggerAutoBackup();
+  }
+
+  /// Marks a single-use discount voucher as used (0,00 zł, no zabka.pl refresh needed).
+  /// Auto-archives immediately when [settings.autoArchiveDepleted] is enabled.
+  Future<void> markVoucherUsed(int cardId) async {
+    await db.updateGiftCardEditableFields(
+      id: cardId,
+      balanceGrosze: 0,
+      balanceIsEstimated: false,
+      needsRefresh: false,
+      markedUsedAt: DateTime.now(),
+      isArchived: settings.autoArchiveDepleted ? true : null,
     );
     await reloadAll();
     _triggerAutoBackup();
@@ -529,6 +672,12 @@ class WalletController extends ChangeNotifier {
     int cardId, {
     int? estimatedRemainingGrosze,
   }) async {
+    final existing = _cards.where((c) => c.id == cardId).firstOrNull;
+    if (existing != null && existing.isVoucher) {
+      await markVoucherUsed(cardId);
+      return;
+    }
+
     final clampedEstimate = estimatedRemainingGrosze != null
         ? (estimatedRemainingGrosze < 0 ? 0 : estimatedRemainingGrosze)
         : null;
@@ -543,13 +692,14 @@ class WalletController extends ChangeNotifier {
     _triggerAutoBackup();
   }
 
-  /// Restores a card's prior balance & refresh flags (e.g. from Checkout Undo SnackBar).
+  /// Restores a card's or voucher's prior balance & flags (e.g. from Checkout Undo SnackBar).
   Future<void> restoreCardCheckoutState({
     required int cardId,
     required int? previousBalanceGrosze,
     required bool previousBalanceIsEstimated,
     required bool previousNeedsRefresh,
     required DateTime? previousMarkedUsedAt,
+    bool? previousIsArchived,
   }) async {
     await db.updateGiftCardEditableFields(
       id: cardId,
@@ -558,6 +708,7 @@ class WalletController extends ChangeNotifier {
       needsRefresh: previousNeedsRefresh,
       markedUsedAt: previousMarkedUsedAt,
       clearMarkedUsedAt: previousMarkedUsedAt == null,
+      isArchived: previousIsArchived,
     );
     await reloadAll();
     _triggerAutoBackup();
@@ -696,6 +847,122 @@ class WalletController extends ChangeNotifier {
     return saved;
   }
 
+  /// Immediately persists a won voucher from Joy "Pepsi Graj o Szamę" and marks
+  /// the pull-tab promo code as redeemed.
+  Future<GiftCard> savePepsiRedeemedVoucher({
+    required int? promoCodeId,
+    required String? promoCodeText,
+    required String voucherCode,
+    int? valueGrosze,
+    String? expiresAtRaw,
+    DateTime? expiresAt,
+    String promotionName = 'Pepsi Graj o Szamę',
+  }) async {
+    final now = DateTime.now();
+    final resolvedExpiry = expiresAt ??
+        ZabkaHtmlParser.parseFlexibleDate(expiresAtRaw) ??
+        ZabkaHtmlParser.parseFlexibleDate(
+          PromoCatalogId.pepsiGrajOSzame.defaultExpiryRaw,
+        );
+
+    final saved = await db.saveRedeemedCard(
+      promoCodeId: promoCodeId,
+      promoCodeText: promoCodeText,
+      card: GiftCard(
+        cardKind: CardKind.voucher,
+        promoCodeId: promoCodeId,
+        promoCodeValue: promoCodeText,
+        cardNumber: GiftCard.normalizeIdentifier(voucherCode, CardKind.voucher),
+        pin: '',
+        productScope: promotionName,
+        balanceGrosze:
+            valueGrosze ?? PromoCatalogId.pepsiGrajOSzame.defaultNominalGrosze,
+        balanceIsEstimated: false,
+        expiresAt: resolvedExpiry,
+        expiresAtRaw:
+            expiresAtRaw ?? PromoCatalogId.pepsiGrajOSzame.defaultExpiryRaw,
+        redeemInstruction: PromoProductCatalog.defaultVoucherRedeemRules,
+        needsRefresh: false,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    await reloadAll();
+    // Run backup immediately so a won voucher code is never lost.
+    await backupService.runAutoBackup();
+    notifyListeners();
+    return saved;
+  }
+
+  Future<void> markPromoCodeWonPendingEmail({
+    required int promoCodeId,
+    String? message,
+  }) async {
+    await db.updatePromoCodeStatus(
+      id: promoCodeId,
+      status: PromoCodeStatus.redeemed,
+      redeemedAt: DateTime.now(),
+      lastError: message ?? 'Wygrana — wklej bon z e-maila.',
+    );
+    await reloadAll();
+    _triggerAutoBackup();
+  }
+
+  Future<void> recordPromoCodeNoWin({
+    required int promoCodeId,
+    String? message,
+  }) async {
+    await db.updatePromoCodeStatus(
+      id: promoCodeId,
+      status: PromoCodeStatus.noWin,
+      redeemedAt: DateTime.now(),
+      lastError: message ?? 'Brak wygranej.',
+    );
+    await reloadAll();
+    _triggerAutoBackup();
+  }
+
+  /// Counts how many "Pepsi Graj o Szamę" pull-tab codes were submitted today
+  /// (both won and no-win count toward the official 10 submissions/day limit, pkt 14).
+  int pepsiSubmissionsToday({DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    return _promoCodes.where((code) {
+      if (code.campaign != PromoCampaign.pepsiGrajOSzame) return false;
+      if (code.status != PromoCodeStatus.redeemed &&
+          code.status != PromoCodeStatus.noWin) {
+        return false;
+      }
+      final ts = code.redeemedAt;
+      if (ts == null) return false;
+      return ts.year == ref.year && ts.month == ref.month && ts.day == ref.day;
+    }).length;
+  }
+
+  int pepsiRemainingToday({DateTime? now}) =>
+      (pepsiDailyLimit - pepsiSubmissionsToday(now: now))
+          .clamp(0, pepsiDailyLimit);
+
+  bool isPepsiDailyLimitReached({DateTime? now}) =>
+      pepsiSubmissionsToday(now: now) >= pepsiDailyLimit;
+
+  /// Checks the public Joy by PepsiCo API (`participation-status/3041`) to verify
+  /// whether "Pepsi Graj o Szamę" is currently accepting entries.
+  Future<PepsiParticipationStatus> checkPepsiParticipationStatus() async {
+    if (_isCheckingPepsiStatus && _pepsiParticipationStatus != null) {
+      return _pepsiParticipationStatus!;
+    }
+    _isCheckingPepsiStatus = true;
+    _safeNotify();
+    try {
+      final status = await _pepsiPromoApi.fetchParticipationStatus();
+      _pepsiParticipationStatus = status;
+      return status;
+    } finally {
+      _isCheckingPepsiStatus = false;
+      _safeNotify();
+    }
+  }
+
   /// Records a promo code failure. When [markCampaignFailed] is true and the code has
   /// failed across all active redeem campaigns, it is automatically marked `exhausted`
   /// and permanently removed from all queues and move suggestions.
@@ -708,21 +975,20 @@ class WalletController extends ChangeNotifier {
     required bool markCampaignFailed,
   }) async {
     final existing = _promoCodes.where((p) => p.id == promoCodeId).firstOrNull;
+    final supportsCrossExhaustion = campaign.supportsCrossCampaignMove;
     final nextFailed = <PromoCampaign>{
       ...?existing?.failedCampaigns,
-      if (markCampaignFailed &&
-          PromoCampaign.activeRedeemCampaigns.contains(campaign))
-        campaign,
+      if (markCampaignFailed && supportsCrossExhaustion) campaign,
     };
 
-    final exhausted =
+    final exhausted = supportsCrossExhaustion &&
         PromoCampaign.activeRedeemCampaigns.every(nextFailed.contains);
 
     await db.updatePromoCodeStatus(
       id: promoCodeId,
       status: exhausted ? PromoCodeStatus.exhausted : status,
       lastError: exhausted
-          ? 'Kod nie zadziałał w żadnej promocji (Gamingcards i 7Days) — wykluczony z kolejek.'
+          ? 'Kod nie działa w żadnej promocji.'
           : message,
       failedCampaigns: nextFailed,
     );
@@ -735,7 +1001,7 @@ class WalletController extends ChangeNotifier {
     await db.updatePromoCodeStatus(
       id: promoCodeId,
       status: PromoCodeStatus.exhausted,
-      lastError: 'Odrzucony ręcznie — wykluczony ze wszystkich kolejek.',
+      lastError: 'Odrzucony ręcznie.',
       failedCampaigns: PromoCampaign.activeRedeemCampaigns,
     );
     await reloadAll();

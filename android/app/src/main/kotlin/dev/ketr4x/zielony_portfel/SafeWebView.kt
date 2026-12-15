@@ -106,7 +106,9 @@ class SafeWebViewPlatformView(
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(wv, true)
 
-        wv.addJavascriptInterface(JsBridge(), BRIDGE_NAME)
+        if (hookScript.isNotEmpty()) {
+            wv.addJavascriptInterface(JsBridge(), BRIDGE_NAME)
+        }
         wv.webChromeClient = WebChromeClient()
         wv.webViewClient = SafeClient()
 

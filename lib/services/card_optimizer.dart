@@ -6,6 +6,7 @@ class CardSpendStep {
     required this.card,
     required this.amountUsedGrosze,
     required this.remainingAfterGrosze,
+    this.forfeitedGrosze = 0,
     int? startingBalanceGrosze,
     this.isReusedFromPreviousTx = false,
     this.transactionIndex,
@@ -14,11 +15,15 @@ class CardSpendStep {
     this.stepInTransaction,
     this.stepsInTransaction,
   }) : startingBalanceGrosze =
-            startingBalanceGrosze ?? (amountUsedGrosze + remainingAfterGrosze);
+            startingBalanceGrosze ??
+            (amountUsedGrosze + remainingAfterGrosze + forfeitedGrosze);
 
   final GiftCard card;
   final int amountUsedGrosze;
   final int remainingAfterGrosze;
+
+  /// Unspent portion forfeited on a single-use voucher when target < nominal.
+  final int forfeitedGrosze;
 
   /// Balance on this card right before this step is scanned.
   /// Differs from [card.balanceGrosze] if the card was already partially spent
@@ -48,6 +53,7 @@ class CardSpendStep {
       card: card,
       amountUsedGrosze: amountUsedGrosze,
       remainingAfterGrosze: remainingAfterGrosze,
+      forfeitedGrosze: forfeitedGrosze,
       startingBalanceGrosze: startingBalanceGrosze,
       isReusedFromPreviousTx: isReusedFromPreviousTx,
       transactionIndex: transactionIndex ?? this.transactionIndex,
@@ -68,6 +74,7 @@ class CardPaymentPlan {
     required this.cashToPayGrosze,
     required this.zeroedCardsCount,
     required this.totalRemainingOnUsedCardsGrosze,
+    this.totalForfeitedGrosze = 0,
     required this.earliestExpiryEpochMs,
     required this.summaryReason,
   });
@@ -79,12 +86,15 @@ class CardPaymentPlan {
   final int cashToPayGrosze;
   final int zeroedCardsCount;
   final int totalRemainingOnUsedCardsGrosze;
+  final int totalForfeitedGrosze;
   final int earliestExpiryEpochMs;
   final String summaryReason;
 
   bool get coversFully => cashToPayGrosze == 0;
   bool get isExactMatch =>
-      cashToPayGrosze == 0 && totalRemainingOnUsedCardsGrosze == 0;
+      cashToPayGrosze == 0 &&
+      totalRemainingOnUsedCardsGrosze == 0 &&
+      totalForfeitedGrosze == 0;
 
   List<GiftCard> get orderedCards => steps.map((s) => s.card).toList();
 }
@@ -113,6 +123,7 @@ class MultiTransactionPlan {
     required this.uniqueCardsUsedCount,
     required this.reusedCardsCount,
     required this.totalRemainingOnUsedCardsGrosze,
+    this.totalForfeitedGrosze = 0,
     required this.earliestExpiryEpochMs,
     required this.summaryReason,
   });
@@ -125,12 +136,15 @@ class MultiTransactionPlan {
   final int uniqueCardsUsedCount;
   final int reusedCardsCount;
   final int totalRemainingOnUsedCardsGrosze;
+  final int totalForfeitedGrosze;
   final int earliestExpiryEpochMs;
   final String summaryReason;
 
   bool get coversFully => totalCashToPayGrosze == 0;
   bool get isExactMatch =>
-      totalCashToPayGrosze == 0 && totalRemainingOnUsedCardsGrosze == 0;
+      totalCashToPayGrosze == 0 &&
+      totalRemainingOnUsedCardsGrosze == 0 &&
+      totalForfeitedGrosze == 0;
   int get totalStepsCount =>
       transactions.fold<int>(0, (acc, tx) => acc + tx.steps.length);
 
@@ -268,11 +282,12 @@ class CardPaymentOptimizer {
 
     final candidates = <CardPaymentPlan>[];
 
-    // 1-card plans
+    // 1-card plans (works for both gift cards and single-use vouchers)
     for (final card in pricedCards) {
       final bal = card.balanceGrosze!;
       final used = bal >= targetGrosze ? targetGrosze : bal;
-      final rem = bal - used;
+      final forfeited = card.isSingleUse ? (bal - used) : 0;
+      final rem = card.isSingleUse ? 0 : (bal - used);
       final cash = targetGrosze - used;
       final zeroed = rem == 0 ? 1 : 0;
 
@@ -283,6 +298,7 @@ class CardPaymentOptimizer {
               card: card,
               amountUsedGrosze: used,
               remainingAfterGrosze: rem,
+              forfeitedGrosze: forfeited,
             ),
           ],
           targetGrosze: targetGrosze,
@@ -290,20 +306,25 @@ class CardPaymentOptimizer {
           cashToPayGrosze: cash,
           zeroedCardsCount: zeroed,
           totalRemainingOnUsedCardsGrosze: rem,
+          totalForfeitedGrosze: forfeited,
           earliestExpiryEpochMs: _expirySortKey(card),
           summaryReason: _buildReason(
             cashToPay: cash,
             zeroed: zeroed,
             cardCount: 1,
             remaining: rem,
+            forfeited: forfeited,
+            isVoucher: card.isVoucher,
           ),
         ),
       );
     }
 
-    // 2-card plans (max 2 gift cards per transaction)
+    // 2-card plans (max 2 gift cards per transaction; single-use vouchers are not stacked)
     for (var i = 0; i < pricedCards.length; i++) {
+      if (pricedCards[i].isSingleUse) continue;
       for (var j = i + 1; j < pricedCards.length; j++) {
+        if (pricedCards[j].isSingleUse) continue;
         final a = pricedCards[i];
         final b = pricedCards[j];
 
@@ -429,6 +450,7 @@ class CardPaymentOptimizer {
             uniqueCardsUsedCount: p.steps.length,
             reusedCardsCount: 0,
             totalRemainingOnUsedCardsGrosze: p.totalRemainingOnUsedCardsGrosze,
+            totalForfeitedGrosze: p.totalForfeitedGrosze,
             earliestExpiryEpochMs: p.earliestExpiryEpochMs,
             summaryReason: p.summaryReason,
           );
@@ -454,6 +476,8 @@ class CardPaymentOptimizer {
     final initialUseCounts = List<int>.filled(cardCount, 0);
     final expiryKeys =
         pricedCards.map(_expirySortKey).toList(growable: false);
+    final isSingleUseFlags =
+        pricedCards.map((c) => c.isSingleUse).toList(growable: false);
 
     // Precompute integer displayType IDs once to avoid repeated string/regex lookups.
     final typeNameToId = <String, int>{};
@@ -469,6 +493,7 @@ class CardPaymentOptimizer {
         moves: const [],
         totalCash: 0,
         totalCovered: 0,
+        totalForfeited: 0,
         totalSteps: 0,
         zeroedCount: 0,
         uniqueUsedCount: 0,
@@ -501,7 +526,10 @@ class CardPaymentOptimizer {
           final bal = state.balances[i];
           if (bal <= 0) continue;
           stateAvailable += bal;
-          final key = (bal << 10) | ((state.useCounts[i] > 0 ? 1 : 0) << 9) | (typeIds[i] & 0x1FF);
+          final key = (bal << 11) |
+              ((isSingleUseFlags[i] ? 1 : 0) << 10) |
+              ((state.useCounts[i] > 0 ? 1 : 0) << 9) |
+              (typeIds[i] & 0x1FF);
           groupLists.putIfAbsent(key, () => []).add(i);
         }
 
@@ -520,6 +548,7 @@ class CardPaymentOptimizer {
               ],
               totalCash: state.totalCash + target,
               totalCovered: state.totalCovered,
+              totalForfeited: state.totalForfeited,
               totalSteps: state.totalSteps,
               zeroedCount: state.zeroedCount,
               uniqueUsedCount: state.uniqueUsedCount,
@@ -537,6 +566,7 @@ class CardPaymentOptimizer {
             _applySingleCardTx(
               state: state,
               expiryKeys: expiryKeys,
+              isSingleUse: isSingleUseFlags[group.first],
               cardIdx: group.first,
               target: target,
               allocateNextArrays: !isLastTx,
@@ -544,9 +574,10 @@ class CardPaymentOptimizer {
           );
         }
 
-        // 2-card moves: pairs across groups + pairs within same group (if >= 2 cards)
+        // 2-card moves: pairs across non-voucher groups + pairs within same group (if >= 2 cards)
         for (var g1 = 0; g1 < groups.length; g1++) {
           final groupA = groups[g1];
+          if (isSingleUseFlags[groupA.first]) continue;
 
           // Same-group pair
           if (groupA.length >= 2) {
@@ -563,6 +594,7 @@ class CardPaymentOptimizer {
 
           // Cross-group pairs
           for (var g2 = g1 + 1; g2 < groups.length; g2++) {
+            if (isSingleUseFlags[groups[g2].first]) continue;
             final next = _applyTwoCardTx(
               state: state,
               expiryKeys: expiryKeys,
@@ -626,13 +658,15 @@ class CardPaymentOptimizer {
   static _MultiSearchState _applySingleCardTx({
     required _MultiSearchState state,
     required List<int> expiryKeys,
+    required bool isSingleUse,
     required int cardIdx,
     required int target,
     required bool allocateNextArrays,
   }) {
     final startBal = state.balances[cardIdx];
     final used = startBal >= target ? target : startBal;
-    final rem = startBal - used;
+    final forfeited = isSingleUse ? (startBal - used) : 0;
+    final rem = isSingleUse ? 0 : (startBal - used);
     final cash = target - used;
     final prevUses = state.useCounts[cardIdx];
     final isReused = prevUses > 0;
@@ -679,12 +713,14 @@ class CardPaymentOptimizer {
           start1: startBal,
           used1: used,
           rem1: rem,
+          forfeited1: forfeited,
           reused1: isReused,
           cash: cash,
         ),
       ],
       totalCash: state.totalCash + cash,
       totalCovered: state.totalCovered + used,
+      totalForfeited: state.totalForfeited + forfeited,
       totalSteps: state.totalSteps + 1,
       zeroedCount: zeroed,
       uniqueUsedCount: uniqueUsed,
@@ -795,6 +831,7 @@ class CardPaymentOptimizer {
       ],
       totalCash: state.totalCash + cash,
       totalCovered: state.totalCovered + totalCovered,
+      totalForfeited: state.totalForfeited,
       totalSteps: state.totalSteps + 2,
       zeroedCount: zeroed,
       uniqueUsedCount: uniqueUsed,
@@ -887,6 +924,9 @@ class CardPaymentOptimizer {
     if (a.state.totalCash != b.state.totalCash) {
       return a.state.totalCash.compareTo(b.state.totalCash);
     }
+    if (a.state.totalForfeited != b.state.totalForfeited) {
+      return a.state.totalForfeited.compareTo(b.state.totalForfeited);
+    }
     if (a.heuristicScore != b.heuristicScore) {
       return b.heuristicScore.compareTo(a.heuristicScore);
     }
@@ -902,6 +942,9 @@ class CardPaymentOptimizer {
   static int _compareFinalStates(_MultiSearchState a, _MultiSearchState b) {
     if (a.totalCash != b.totalCash) {
       return a.totalCash.compareTo(b.totalCash);
+    }
+    if (a.totalForfeited != b.totalForfeited) {
+      return a.totalForfeited.compareTo(b.totalForfeited);
     }
     if (a.zeroedCount != b.zeroedCount) {
       return b.zeroedCount.compareTo(a.zeroedCount);
@@ -972,13 +1015,15 @@ class CardPaymentOptimizer {
         );
       } else if (m.cardCount == 1) {
         final zeroed = m.rem1 == 0 ? 1 : 0;
+        final card = cards[m.idx1];
         txPlans.add(
           CardPaymentPlan(
             steps: [
               CardSpendStep(
-                card: cards[m.idx1],
+                card: card,
                 amountUsedGrosze: m.used1,
                 remainingAfterGrosze: m.rem1,
+                forfeitedGrosze: m.forfeited1,
                 startingBalanceGrosze: m.start1,
                 isReusedFromPreviousTx: m.reused1,
               ),
@@ -988,12 +1033,15 @@ class CardPaymentOptimizer {
             cashToPayGrosze: m.cash,
             zeroedCardsCount: zeroed,
             totalRemainingOnUsedCardsGrosze: m.rem1,
+            totalForfeitedGrosze: m.forfeited1,
             earliestExpiryEpochMs: expiryKeys[m.idx1],
             summaryReason: _buildReason(
               cashToPay: m.cash,
               zeroed: zeroed,
               cardCount: 1,
               remaining: m.rem1,
+              forfeited: m.forfeited1,
+              isVoucher: card.isVoucher,
             ),
           ),
         );
@@ -1046,6 +1094,7 @@ class CardPaymentOptimizer {
       uniqueCardsUsedCount: state.uniqueUsedCount,
       reusedCardsCount: state.reusedCardsCount,
       totalRemainingOnUsedCardsGrosze: state.remainingOnUsed,
+      totalForfeitedGrosze: state.totalForfeited,
       earliestExpiryEpochMs: state.earliestExpiry,
       summaryReason: _buildMultiReason(
         txCount: txPlans.length,
@@ -1054,6 +1103,7 @@ class CardPaymentOptimizer {
         uniqueUsed: state.uniqueUsedCount,
         reused: state.reusedCardsCount,
         remaining: state.remainingOnUsed,
+        forfeited: state.totalForfeited,
       ),
     );
   }
@@ -1065,29 +1115,36 @@ class CardPaymentOptimizer {
     required int uniqueUsed,
     required int reused,
     required int remaining,
+    int forfeited = 0,
   }) {
     final reusedNote = reused > 0
         ? (reused == 1
             ? ' (1 karta użyta w kolejnych zakupach)'
             : ' ($reused karty użyte w kolejnych zakupach)')
         : '';
+    final forfeitedNote = forfeited > 0
+        ? ' Uwaga: ${_fmt(forfeited)} z jednorazowego bonu przepada (brak reszty).'
+        : '';
 
-    if (cashToPay == 0 && remaining == 0) {
+    if (cashToPay == 0 && remaining == 0 && forfeited == 0) {
       final txLabel = txCount >= 2 && txCount <= 4
           ? '$txCount zakupy'
           : '$txCount zakupów';
       return 'Idealne trafienie na $txLabel! ${_cardsPlural(zeroed, verb: true)} do 0,00 zł$reusedNote.';
     }
     if (cashToPay == 0 && zeroed > 0) {
-      return 'Pełne pokrycie: ${_cardsPlural(zeroed, verb: true)} do 0,00 zł, zostanie ${_fmt(remaining)}$reusedNote.';
+      if (remaining == 0 && forfeited > 0) {
+        return 'Pełne pokrycie (${_cardsPlural(zeroed, verb: true)} do 0,00 zł).$forfeitedNote';
+      }
+      return 'Pełne pokrycie: ${_cardsPlural(zeroed, verb: true)} do 0,00 zł, zostanie ${_fmt(remaining)}$reusedNote.$forfeitedNote';
     }
     if (cashToPay == 0) {
-      return 'Pełne pokrycie na ${_cardsPlural(uniqueUsed, verb: false)} — zostanie ${_fmt(remaining)}$reusedNote.';
+      return 'Pełne pokrycie na ${_cardsPlural(uniqueUsed, verb: false)} — zostanie ${_fmt(remaining)}$reusedNote.$forfeitedNote';
     }
     if (zeroed > 0) {
-      return '${_cardsPlural(zeroed, verb: true)} do 0,00 zł, łączna dopłata przy kasie: ${_fmt(cashToPay)}$reusedNote.';
+      return '${_cardsPlural(zeroed, verb: true)} do 0,00 zł, łączna dopłata przy kasie: ${_fmt(cashToPay)}$reusedNote.$forfeitedNote';
     }
-    return 'Łączna dopłata przy kasie: ${_fmt(cashToPay)}.';
+    return 'Łączna dopłata przy kasie: ${_fmt(cashToPay)}.$forfeitedNote';
   }
 
   static String _cardsPlural(int count, {required bool verb}) {
@@ -1115,7 +1172,11 @@ class CardPaymentOptimizer {
     }
 
     if (a.coversFully && b.coversFully) {
-      // 2. Maximize number of cards drained to 0,00 zł (2 > 1 > 0).
+      // 2. Avoid forfeiting unspent change on single-use vouchers when possible.
+      if (a.totalForfeitedGrosze != b.totalForfeitedGrosze) {
+        return a.totalForfeitedGrosze.compareTo(b.totalForfeitedGrosze);
+      }
+      // 3. Maximize number of cards drained to 0,00 zł (2 > 1 > 0).
       if (a.zeroedCardsCount != b.zeroedCardsCount) {
         return b.zeroedCardsCount.compareTo(a.zeroedCardsCount);
       }
@@ -1156,21 +1217,32 @@ class CardPaymentOptimizer {
     required int zeroed,
     required int cardCount,
     required int remaining,
+    int forfeited = 0,
+    bool isVoucher = false,
   }) {
+    if (isVoucher) {
+      if (cashToPay == 0 && forfeited == 0) {
+        return 'Bon pokrywa dokładnie całą kwotę.';
+      }
+      if (cashToPay == 0 && forfeited > 0) {
+        return 'Bon pokrywa całość (przepada ${_fmt(forfeited)}).';
+      }
+      return 'Bon pokrywa część kwoty, dopłata: ${_fmt(cashToPay)}.';
+    }
     if (cashToPay == 0 && remaining == 0) {
       return cardCount == 2
-          ? 'Idealne trafienie! Obie karty zejdą do 0,00 zł.'
-          : 'Idealne trafienie! Karta zejdzie dokładnie do 0,00 zł.';
+          ? 'Obie karty zejdą dokładnie do 0,00 zł.'
+          : 'Karta zejdzie dokładnie do 0,00 zł.';
     }
     if (cashToPay == 0 && zeroed == 1 && cardCount == 2) {
       return '1. karta zejdzie do 0,00 zł, z 2. zostanie ${_fmt(remaining)}.';
     }
     if (cashToPay == 0 && cardCount == 1) {
-      return 'Jedna karta pokrywa całość — zostanie ${_fmt(remaining)}.';
+      return 'Pokrywa całość, zostanie ${_fmt(remaining)}.';
     }
     return cardCount == 2
-        ? 'Obie karty zejdą do 0,00 zł, dopłata przy kasie: ${_fmt(cashToPay)}.'
-        : 'Karta zejdzie do 0,00 zł, dopłata przy kasie: ${_fmt(cashToPay)}.';
+        ? 'Obie karty zejdą do 0,00 zł, dopłata: ${_fmt(cashToPay)}.'
+        : 'Karta zejdzie do 0,00 zł, dopłata: ${_fmt(cashToPay)}.';
   }
 
   static String _fmt(int grosze) {
@@ -1187,6 +1259,7 @@ class _TxMove {
         start1 = 0,
         used1 = 0,
         rem1 = 0,
+        forfeited1 = 0,
         reused1 = false,
         idx2 = -1,
         start2 = 0,
@@ -1201,6 +1274,7 @@ class _TxMove {
     required this.start1,
     required this.used1,
     required this.rem1,
+    this.forfeited1 = 0,
     required this.reused1,
     required this.cash,
   })  : cardCount = 1,
@@ -1223,7 +1297,8 @@ class _TxMove {
     required this.reused2,
     required this.cash,
   })  : cardCount = 2,
-        rem1 = 0;
+        rem1 = 0,
+        forfeited1 = 0;
 
   final int target;
   final int cardCount;
@@ -1231,6 +1306,7 @@ class _TxMove {
   final int start1;
   final int used1;
   final int rem1;
+  final int forfeited1;
   final bool reused1;
   final int idx2;
   final int start2;
@@ -1247,6 +1323,7 @@ class _MultiSearchState {
     required this.moves,
     required this.totalCash,
     required this.totalCovered,
+    required this.totalForfeited,
     required this.totalSteps,
     required this.zeroedCount,
     required this.uniqueUsedCount,
@@ -1261,6 +1338,7 @@ class _MultiSearchState {
   final List<_TxMove> moves;
   final int totalCash;
   final int totalCovered;
+  final int totalForfeited;
   final int totalSteps;
   final int zeroedCount;
   final int uniqueUsedCount;

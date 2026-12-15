@@ -97,11 +97,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         Icons.folder_special,
                         color: colors.accentText,
                       ),
-                      title: const Text('Folder auto-backupu JSON'),
+                      title: const Text('Folder automatycznej kopii'),
                       subtitle: Text(
                         settings.autoBackupFolderName != null
                             ? '${settings.autoBackupFolderName}\nOstatnia kopia: ${AppFormatters.dateTime(settings.lastBackupAt)}'
-                            : 'Nie wybrano folderu — obecnie zapisywana jest tylko lokalna kopia wewnątrz aplikacji.',
+                            : 'Nie wybrano — kopia zapisuje się tylko w aplikacji.',
                       ),
                       isThreeLine: settings.autoBackupFolderName != null,
                       trailing: FilledButton.tonal(
@@ -112,7 +112,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  'Ustawiono auto-backup w: ${picked.name}',
+                                  'Folder kopii: ${picked.name}',
                                 ),
                               ),
                             );
@@ -152,8 +152,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   content: Text(
                                     res.error ??
                                         (res.safSaved
-                                            ? 'Zapisano kopię w wybranym folderze i lokalnie.'
-                                            : 'Zapisano lokalną kopię zapasową.'),
+                                            ? 'Kopia zapasowa zapisana.'
+                                            : 'Zapisano kopię w aplikacji.'),
                                   ),
                                 ),
                               );
@@ -166,12 +166,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               await ctrl.backupService.exportAndShareJson();
                             },
                             icon: const Icon(Icons.ios_share),
-                            label: const Text('Eksportuj / Udostępnij JSON'),
+                            label: const Text('Eksportuj kopię'),
                           ),
                           FilledButton.tonalIcon(
                             onPressed: () => _importJson(context),
                             icon: const Icon(Icons.file_upload_outlined),
-                            label: const Text('Importuj JSON (scal)'),
+                            label: const Text('Importuj kopię'),
                           ),
                         ],
                       ),
@@ -182,17 +182,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 18),
 
               // Gamingcards settings
-              _SectionTitle('Gamingcards (gaming.zabka.pl)'),
+              const _SectionTitle('Gamingcards'),
               Card(
                 child: Column(
                   children: [
                     ListTile(
                       leading: const Icon(Icons.pin, color: Color(0xFF00838F)),
-                      title: const Text('Domyślny 6-cyfrowy PIN dostępu'),
+                      title: const Text('Domyślny 6-cyfrowy PIN'),
                       subtitle: Text(
                         settings.defaultAccessPin.isNotEmpty
                             ? 'Ustawiony: ${settings.defaultAccessPin}'
-                            : 'Nie ustawiono — wymagany przy pierwszej aktywacji kodów Gamingcards',
+                            : 'Wymagany przy aktywacji kodów Gamingcards',
                       ),
                       trailing: TextButton(
                         onPressed: () => _editDefaultPin(context),
@@ -209,7 +209,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             children: [
                               const Expanded(
                                 child: Text(
-                                  'Opóźnienie między zapytaniami w kolejce',
+                                  'Odstęp między kodami',
                                   style: TextStyle(fontWeight: FontWeight.w600),
                                 ),
                               ),
@@ -233,7 +233,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ctrl.setGamingRequestDelayMs(v.round()),
                           ),
                           Text(
-                            'Zalecane 1,5–3,0 s, aby nie wpaść w 15-minutową blokadę po stronie serwera.',
+                            'Zalecane 1,5–3,0 s, żeby uniknąć tymczasowej blokady na stronie.',
                             style: TextStyle(
                               fontSize: 12,
                               color: colors.mutedText,
@@ -248,7 +248,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 18),
 
               // Checkout & wallet automation settings
-              const _SectionTitle('Tryb kasy i portfel'),
+              const _SectionTitle('Kasa i portfel'),
               Card(
                 child: Column(
                   children: [
@@ -256,7 +256,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       secondary: const Icon(Icons.brightness_high),
                       title: const Text('Maksymalna jasność przy kasie'),
                       subtitle: const Text(
-                        'Automatycznie podbija jasność ekranu i nie wygasza go podczas pokazywania kodu kreskowego.',
+                        'Zwiększa jasność i utrzymuje włączony ekran podczas skanowania.',
                       ),
                       value: settings.checkoutMaxBrightness,
                       onChanged: ctrl.setCheckoutMaxBrightness,
@@ -264,9 +264,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const Divider(height: 1),
                     SwitchListTile(
                       secondary: const Icon(Icons.archive_outlined),
-                      title: const Text('Auto-archiwizacja kart 0,00 zł'),
+                      title: const Text('Archiwizuj zużyte karty'),
                       subtitle: const Text(
-                        'Po potwierdzeniu salda 0,00 zł na zabka.pl automatycznie przenosi kartę do archiwum.',
+                        'Automatycznie przenosi karty z saldem 0,00 zł do archiwum.',
                       ),
                       value: settings.autoArchiveDepleted,
                       onChanged: ctrl.setAutoArchiveDepleted,
@@ -292,7 +292,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? Padding(
                         padding: const EdgeInsets.all(16),
                         child: Text(
-                          'Nie masz jeszcze własnych grup (np. „Do szybkiego wydania”, „Weekend”, „Kawa w pracy”). Karty są też automatycznie grupowane po typie.',
+                          'Brak własnych grup. Możesz je dodać np. na „Weekend” albo „Kawa”.',
                           style: TextStyle(
                             color: colors.mutedText,
                             fontSize: 13,
@@ -352,10 +352,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         builder: (ctx) => AlertDialog(
           title: const Text('Import zakończony'),
           content: Text(
-            'Scalono kopię bez usuwania istniejących danych:\n\n'
-            '• Nowe karty: ${stats.cardsAdded}\n'
-            '• Zaktualizowane karty: ${stats.cardsUpdated}\n'
-            '• Nowe kody promocyjne: ${stats.promoCodesAdded}\n'
+            'Zaimportowano kopię bez usuwania obecnych danych:\n\n'
+            '• Nowe karty i bony: ${stats.cardsAdded}\n'
+            '• Zaktualizowane: ${stats.cardsUpdated}\n'
+            '• Nowe kody: ${stats.promoCodesAdded}\n'
             '• Zaktualizowane kody: ${stats.promoCodesUpdated}\n'
             '• Nowe grupy: ${stats.groupsAdded}',
           ),

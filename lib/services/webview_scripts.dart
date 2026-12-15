@@ -15,6 +15,8 @@ class WebViewScripts {
 
   static const String zabkaBalanceUrl = 'https://www.zabka.pl/karta-zabka/';
   static const String gameticonMondelezUrl = 'https://gameticon.com/mondelez/';
+  static const String pepsiGrajOSzameUrl =
+      'https://www.joy-pepsico.eu/pl-pl/brands/pepsi/promotions/graj-o-szame/promo';
 
   /// Injected at AT_DOCUMENT_START on zabka.pl/karta-zabka/ to observe POST
   /// responses from `/wp-json/voucher-api/v1/data/{card_number}`.
@@ -231,6 +233,98 @@ class WebViewScripts {
   }
 
   return { codeFilled: codeOk, checkboxesChecked: checkboxes.length };
+})();
+''';
+  }
+
+  /// Manually triggered (ONLY when the user taps "Wypełnij") helper to fill the
+  /// pull-tab code input and required consent checkboxes on
+  /// joy-pepsico.eu/pl-pl/brands/pepsi/promotions/graj-o-szame/promo.
+  ///
+  /// Intentionally installs NO `fetch`/`XHR` hooks, NO MutationObserver, and
+  /// NEVER auto-clicks submit so F5 Bot Defense / Imperva WAF telemetry and
+  /// lottery rules (pkt 18) are fully respected.
+  static String buildPepsiGrajOSzameFillJs({required String code}) {
+    final encodedCode = jsonEncode(code);
+    return '''
+(function() {
+  const codeVal = $encodedCode;
+  const href = String(window.location.href || '').toLowerCase();
+  const hasPasswordField = !!document.querySelector('input[type="password"]');
+  const isLoginPage = href.includes('/login') || href.includes('/register') ||
+    href.includes('auth.joy-pepsico') || href.includes('okta') || hasPasswordField;
+  if (isLoginPage) return;
+
+  function setInputValue(el, value) {
+    if (!el) return false;
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (proto && proto.set) {
+      proto.set.call(el, value);
+    } else {
+      el.value = value;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
+  }
+
+  const root = document.querySelector('main, article, .promotion-page, form') || document;
+  let codeInput = root.querySelector(
+    'input[name*="code" i], input[id*="code" i], input[name*="kod" i], input[id*="kod" i], input[placeholder*="kod" i], input[name*="pin" i], input[name*="voucher" i]'
+  );
+
+  let codeOk = false;
+  if (codeInput && codeInput.type !== 'password' && codeInput.type !== 'email' && codeInput.type !== 'hidden') {
+    codeOk = setInputValue(codeInput, codeVal);
+  } else {
+    const charInputs = Array.from(root.querySelectorAll('form input[maxlength="1"]')).filter(el => {
+      const t = (el.type || 'text').toLowerCase();
+      return ['text', 'tel', 'number'].includes(t) && el.offsetParent !== null;
+    });
+    if (charInputs.length >= 4 && charInputs.length <= 16) {
+      for (let i = 0; i < charInputs.length && i < codeVal.length; i++) {
+        setInputValue(charInputs[i], codeVal[i]);
+      }
+      codeInput = charInputs[0];
+      codeOk = true;
+    } else {
+      const formCandidates = Array.from(root.querySelectorAll('form input')).filter(el => {
+        const t = (el.type || 'text').toLowerCase();
+        const name = (el.name || '').toLowerCase();
+        const id = (el.id || '').toLowerCase();
+        return ['text', 'tel', 'number'].includes(t) &&
+          el.offsetParent !== null &&
+          !name.includes('search') && !id.includes('search') &&
+          !name.includes('email') && !name.includes('captcha') &&
+          !name.includes('turnstile') && !name.includes('cf-');
+      });
+      if (formCandidates.length > 0) {
+        codeInput = formCandidates[0];
+        codeOk = setInputValue(codeInput, codeVal);
+      }
+    }
+  }
+
+  const targetForm = (codeInput && codeInput.closest('form')) || root.querySelector('main form, form');
+  if (targetForm && codeOk) {
+    const checkboxes = targetForm.querySelectorAll('input[type="checkbox"]');
+    checkboxes.forEach(cb => {
+      if (!cb.checked && !cb.disabled) {
+        const labelText = ((cb.closest('label') || cb.parentElement || {}).textContent || '').toLowerCase();
+        const isOptionalMarketing = labelText.includes('marketing') && !cb.required && !labelText.includes('regulamin');
+        if (!isOptionalMarketing) {
+          cb.checked = true;
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+          cb.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+    });
+  }
+
+  if (codeInput && codeInput.scrollIntoView) {
+    codeInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 })();
 ''';
   }

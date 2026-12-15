@@ -1,7 +1,9 @@
 import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../data/promo_product_catalog.dart';
 import '../../models/card_profile.dart';
 import '../../models/gift_card.dart';
 import '../../services/card_optimizer.dart';
@@ -124,6 +126,52 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   ) async {
     if (card.id == null) return;
 
+    if (card.isVoucher) {
+      HapticFeedback.mediumImpact();
+      final prevBalance = card.balanceGrosze;
+      final prevEstimated = card.balanceIsEstimated;
+      final prevNeedsRefresh = card.needsRefresh;
+      final prevMarkedUsedAt = card.markedUsedAt;
+      final prevIsArchived = card.isArchived;
+
+      await widget.controller.markVoucherUsed(card.id!);
+      if (!mounted) return;
+      setState(() => _markedStepIndices.add(stepIndex));
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Oznaczono bon jako zużyty (0,00 zł).'),
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: 'Cofnij',
+              onPressed: () {
+                widget.controller.restoreCardCheckoutState(
+                  cardId: card.id!,
+                  previousBalanceGrosze: prevBalance,
+                  previousBalanceIsEstimated: prevEstimated,
+                  previousNeedsRefresh: prevNeedsRefresh,
+                  previousMarkedUsedAt: prevMarkedUsedAt,
+                  previousIsArchived: prevIsArchived,
+                );
+                if (mounted) {
+                  setState(() => _markedStepIndices.remove(stepIndex));
+                }
+              },
+            ),
+          ),
+        );
+
+      if (stepIndex + 1 < deckLength) {
+        _pageController.nextPage(
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return;
+    }
+
     int? estimatedRemaining;
     if (plannedStep != null) {
       estimatedRemaining = plannedStep.remainingAfterGrosze;
@@ -148,8 +196,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     setState(() => _markedStepIndices.add(stepIndex));
 
     final message = estimatedRemaining != null
-        ? 'Zapisano szac. saldo: ~${AppFormatters.grosze(estimatedRemaining)} (dodano do odświeżenia).'
-        : 'Oznaczono jako użyta — dodano do kolejki odświeżania salda.';
+        ? 'Szacowane saldo: ~${AppFormatters.grosze(estimatedRemaining)} (do odświeżenia).'
+        : 'Oznaczono do odświeżenia salda.';
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -280,14 +328,20 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       color: const Color(0xFFF0F6F2),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Text(
-                      'PIN: ${card.pin.split('').join(' ')}',
-                      style: const TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 3,
-                        color: Color(0xFF004D28),
-                        fontFeatures: [FontFeature.tabularFigures()],
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        card.isVoucher
+                            ? 'KOD: ${card.formattedCardNumber}'
+                            : 'PIN: ${card.pin.split('').join(' ')}',
+                        style: TextStyle(
+                          fontSize: card.isVoucher ? 30 : 32,
+                          fontWeight: FontWeight.w900,
+                          fontFamily: card.isVoucher ? 'monospace' : null,
+                          letterSpacing: card.isVoucher ? 3.5 : 3,
+                          color: const Color(0xFF004D28),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ),
@@ -324,14 +378,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     Icon(Icons.qr_code_2, size: 64, color: colors.mutedText),
                     const SizedBox(height: 12),
                     const Text(
-                      'Brak aktywnych kart do pokazania przy kasie',
+                      'Brak aktywnych kart i bonów',
                       textAlign: TextAlign.center,
                       style:
                           TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Dodaj kartę ręcznie albo aktywuj kody z zakładki „Kody”.',
+                      'Dodaj kartę lub bon, albo odbierz kody w zakładce „Kody”.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: colors.mutedText),
                     ),
@@ -350,10 +404,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             : null;
         final isMarked = activeStep != null
             ? _markedStepIndices.contains(safeIndex)
-            : activeCard.needsRefresh;
+            : (activeCard.isVoucher
+                ? activeCard.isDepleted
+                : activeCard.needsRefresh);
         final color = ZabkaCardProfiles.colorFor(
           activeCard.profileId,
           activeCard.productScope,
+          isVoucher: activeCard.isVoucher,
         );
 
         return Scaffold(
@@ -454,9 +511,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         plannedStep: step,
                         stepIndex: step != null ? index + 1 : null,
                         totalSteps: widget.plannedSteps?.length,
-                        onCopyNumber: () =>
-                            _copyText(card.cardNumber, 'numer karty'),
-                        onCopyPin: () => _copyText(card.pin, 'PIN'),
+                        onCopyNumber: () => _copyText(
+                          card.cardNumber,
+                          card.isVoucher ? 'kod bonu' : 'numer karty',
+                        ),
+                        onCopyPin: () => _copyText(
+                          card.isVoucher ? card.cardNumber : card.pin,
+                          card.isVoucher ? 'kod bonu' : 'PIN',
+                        ),
                         onZoomBarcode: () => _openBarcodeFullscreen(card),
                       );
                     },
@@ -529,6 +591,28 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                                     ),
                                   ),
                                   onPressed: () {
+                                    if (activeCard.isVoucher) {
+                                      if (activeCard.promoCatalog != null) {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) =>
+                                                ProductCatalogScreen(
+                                              initialCatalog:
+                                                  activeCard.promoCatalog,
+                                            ),
+                                          ),
+                                        );
+                                      } else {
+                                        launchUrl(
+                                          Uri.parse(
+                                            PromoProductCatalog
+                                                .zabkaVouchersTermsUrl,
+                                          ),
+                                          mode: LaunchMode.externalApplication,
+                                        );
+                                      }
+                                      return;
+                                    }
                                     Navigator.of(context).push(
                                       MaterialPageRoute<void>(
                                         builder: (_) =>
@@ -539,8 +623,20 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                                       ),
                                     );
                                   },
-                                  icon: const Icon(Icons.refresh),
-                                  label: const Text('Saldo'),
+                                  icon: Icon(
+                                    activeCard.isVoucher
+                                        ? (activeCard.promoCatalog != null
+                                            ? Icons.shopping_bag_outlined
+                                            : Icons.gavel_outlined)
+                                        : Icons.refresh,
+                                  ),
+                                  label: Text(
+                                    activeCard.isVoucher
+                                        ? (activeCard.promoCatalog != null
+                                            ? 'Produkty'
+                                            : 'Regulamin')
+                                        : 'Saldo',
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 12),
@@ -567,11 +663,15 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                                         : Icons.point_of_sale,
                                   ),
                                   label: Text(
-                                    isMarked
-                                        ? 'Użyta (do odświeżenia)'
-                                        : (activeStep != null
-                                            ? 'Użyto (→ ${AppFormatters.grosze(activeStep.remainingAfterGrosze)})'
-                                            : 'Użyto przy kasie'),
+                                    activeCard.isVoucher
+                                        ? (isMarked
+                                            ? 'Bon zużyty (0,00 zł)'
+                                            : 'Oznacz bon jako zużyty')
+                                        : (isMarked
+                                            ? 'Użyta (do odświeżenia)'
+                                            : (activeStep != null
+                                                ? 'Użyto (→ ${AppFormatters.grosze(activeStep.remainingAfterGrosze)})'
+                                                : 'Użyto przy kasie')),
                                   ),
                                 ),
                               ),
@@ -719,7 +819,9 @@ class _CheckoutStepStripState extends State<_CheckoutStepStrip> {
                           : null;
                   final done = step != null
                       ? widget.markedIndices.contains(i)
-                      : widget.cards[i].needsRefresh;
+                      : (widget.cards[i].isVoucher
+                          ? widget.cards[i].isDepleted
+                          : widget.cards[i].needsRefresh);
                   return Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 3),
                     child: InkWell(
@@ -816,8 +918,16 @@ class _CheckoutCardPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = ZabkaCardProfiles.colorFor(card.profileId, card.productScope);
-    final icon = ZabkaCardProfiles.iconFor(card.profileId, card.productScope);
+    final accent = ZabkaCardProfiles.colorFor(
+      card.profileId,
+      card.productScope,
+      isVoucher: card.isVoucher,
+    );
+    final icon = ZabkaCardProfiles.iconFor(
+      card.profileId,
+      card.productScope,
+      isVoucher: card.isVoucher,
+    );
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
@@ -907,11 +1017,15 @@ class _CheckoutCardPage extends StatelessWidget {
                                     ),
                                   ),
                                 Text(
-                                  isMultiTx
-                                      ? 'Pobierze ${AppFormatters.grosze(step.amountUsedGrosze)} '
-                                          '${step.willZeroOut ? '→ ZEJŚCIE DO 0,00 ZŁ!' : '→ zostanie ${AppFormatters.grosze(step.remainingAfterGrosze)}'}'
-                                      : 'Karta $cardPos/$cardTotal: pobierze ${AppFormatters.grosze(step.amountUsedGrosze)} '
-                                          '${step.willZeroOut ? '→ ZEJŚCIE DO 0,00 ZŁ!' : '→ zostanie ${AppFormatters.grosze(step.remainingAfterGrosze)}'}',
+                                  step.card.isVoucher
+                                      ? (step.forfeitedGrosze > 0
+                                          ? 'Bon: pokryje ${AppFormatters.grosze(step.amountUsedGrosze)} (przepada ${AppFormatters.grosze(step.forfeitedGrosze)})'
+                                          : 'Bon jednorazowy: pokryje ${AppFormatters.grosze(step.amountUsedGrosze)}')
+                                      : (isMultiTx
+                                          ? 'Pobierze ${AppFormatters.grosze(step.amountUsedGrosze)} '
+                                              '${step.willZeroOut ? '→ zejdzie do 0,00 zł' : '→ zostanie ${AppFormatters.grosze(step.remainingAfterGrosze)}'}'
+                                          : 'Karta $cardPos/$cardTotal: pobierze ${AppFormatters.grosze(step.amountUsedGrosze)} '
+                                              '${step.willZeroOut ? '→ zejdzie do 0,00 zł' : '→ zostanie ${AppFormatters.grosze(step.remainingAfterGrosze)}'}'),
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w800,
@@ -1104,18 +1218,24 @@ class _CheckoutCardPage extends StatelessWidget {
                           vertical: 14,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF0F6F2),
+                          color: card.isVoucher
+                              ? accent.withValues(alpha: 0.08)
+                              : const Color(0xFFF0F6F2),
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(
-                            color: const Color(0xFF006837)
+                            color: (card.isVoucher
+                                    ? accent
+                                    : const Color(0xFF006837))
                                 .withValues(alpha: 0.25),
                           ),
                         ),
                         child: Column(
                           children: [
-                            const Text(
-                              'PIN DO KASY',
-                              style: TextStyle(
+                            Text(
+                              card.isVoucher
+                                  ? 'KOD BONU RABATOWEGO'
+                                  : 'PIN DO KASY',
+                              style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 1.4,
@@ -1129,13 +1249,19 @@ class _CheckoutCardPage extends StatelessWidget {
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   Text(
-                                    card.pin.split('').join(' '),
-                                    style: const TextStyle(
-                                      fontSize: 38,
+                                    card.isVoucher
+                                        ? card.formattedCardNumber
+                                        : card.pin.split('').join(' '),
+                                    style: TextStyle(
+                                      fontSize: card.isVoucher ? 34 : 38,
                                       fontWeight: FontWeight.w900,
-                                      letterSpacing: 4,
-                                      color: Color(0xFF004D28),
-                                      fontFeatures: [
+                                      fontFamily:
+                                          card.isVoucher ? 'monospace' : null,
+                                      letterSpacing: card.isVoucher ? 3.5 : 4,
+                                      color: card.isVoucher
+                                          ? accent
+                                          : const Color(0xFF004D28),
+                                      fontFeatures: const [
                                         FontFeature.tabularFigures(),
                                       ],
                                     ),
@@ -1149,6 +1275,18 @@ class _CheckoutCardPage extends StatelessWidget {
                                 ],
                               ),
                             ),
+                            if (card.isVoucher) ...[
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Bon jednorazowy • Poinformuj sprzedawcę przed płatnością',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.black54,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -1160,9 +1298,9 @@ class _CheckoutCardPage extends StatelessWidget {
                         Flexible(
                           child: Text(
                             card.expiresAt != null
-                                ? 'Ważna do: ${AppFormatters.date(card.expiresAt)}'
+                                ? '${card.isVoucher ? 'Ważny do' : 'Ważna do'}: ${AppFormatters.date(card.expiresAt)}'
                                 : (card.expiresAtRaw != null
-                                    ? 'Ważna do: ${card.expiresAtRaw}'
+                                    ? '${card.isVoucher ? 'Ważny do' : 'Ważna do'}: ${card.expiresAtRaw}'
                                     : 'Ważność: nieznana'),
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1181,7 +1319,9 @@ class _CheckoutCardPage extends StatelessWidget {
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
-                            'Sprawdzono: ${AppFormatters.date(card.lastCheckedAt, fallback: 'brak')}',
+                            card.isVoucher
+                                ? 'Nie działa w Żabka Nano'
+                                : 'Sprawdzono: ${AppFormatters.date(card.lastCheckedAt, fallback: 'brak')}',
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.right,
                             style: const TextStyle(
@@ -1206,7 +1346,10 @@ class _CheckoutCardPage extends StatelessWidget {
                       ),
                     ],
                     if (card.redeemInstruction != null &&
-                        card.redeemInstruction!.isNotEmpty) ...[
+                        card.redeemInstruction!.isNotEmpty &&
+                        (!card.isVoucher ||
+                            card.redeemInstruction !=
+                                PromoProductCatalog.defaultVoucherRedeemRules)) ...[
                       const SizedBox(height: 8),
                       Text(
                         card.redeemInstruction!,
@@ -1282,7 +1425,7 @@ class _ManualSpendEstimateSheetState extends State<_ManualSpendEstimateSheet> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Obecne saldo: ${widget.card.formattedBalance}. Zaktualizuj je szacunkowo do czasu potwierdzenia na zabka.pl:',
+              'Obecne saldo: ${widget.card.formattedBalance}. Ile zostało po zakupie?',
               style: TextStyle(fontSize: 13, color: colors.mutedText),
             ),
             const SizedBox(height: 14),
@@ -1291,7 +1434,7 @@ class _ManualSpendEstimateSheetState extends State<_ManualSpendEstimateSheet> {
                 (estimatedRemainingGrosze: 0),
               ),
               icon: const Icon(Icons.check_circle_outline),
-              label: const Text('Wyzerowano kartę (→ ~0,00 zł)'),
+              label: const Text('Wydano całość (0,00 zł)'),
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
@@ -1299,7 +1442,7 @@ class _ManualSpendEstimateSheetState extends State<_ManualSpendEstimateSheet> {
                 (estimatedRemainingGrosze: null),
               ),
               icon: const Icon(Icons.schedule),
-              label: const Text('Nie zmieniaj salda (tylko „Do odświeżenia”)'),
+              label: const Text('Zostaw bez zmian (odświeżę później)'),
             ),
             const SizedBox(height: 14),
             Row(

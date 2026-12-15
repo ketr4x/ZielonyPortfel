@@ -3,6 +3,23 @@ import 'dart:convert';
 import '../data/promo_product_catalog.dart';
 import 'card_profile.dart';
 
+enum CardKind {
+  giftCard('gift_card', 'Karta podarunkowa'),
+  voucher('voucher', 'Bon rabatowy');
+
+  const CardKind(this.dbValue, this.label);
+
+  final String dbValue;
+  final String label;
+
+  static CardKind fromDb(String? value) {
+    for (final k in values) {
+      if (k.dbValue == value) return k;
+    }
+    return CardKind.giftCard;
+  }
+}
+
 class CardDetailEntry {
   const CardDetailEntry({required this.label, required this.value});
 
@@ -59,10 +76,11 @@ class CardOperationEvent {
 class GiftCard {
   const GiftCard({
     this.id,
+    this.cardKind = CardKind.giftCard,
     this.promoCodeId,
     this.promoCodeValue,
     required this.cardNumber,
-    required this.pin,
+    this.pin = '',
     this.profileId,
     this.productScope,
     this.customGroup,
@@ -86,6 +104,7 @@ class GiftCard {
   });
 
   final int? id;
+  final CardKind cardKind;
   final int? promoCodeId;
   final String? promoCodeValue;
   final String cardNumber;
@@ -116,7 +135,27 @@ class GiftCard {
   final DateTime createdAt;
   final DateTime updatedAt;
 
+  bool get isVoucher => cardKind == CardKind.voucher;
+
+  bool get isSingleUse => isVoucher;
+
+  bool get supportsBalanceRefresh => !isVoucher;
+
+  bool get hasPin => pin.trim().isNotEmpty;
+
   bool get isDepleted => balanceGrosze != null && balanceGrosze! <= 0;
+
+  static String normalizeIdentifier(String raw, CardKind kind) {
+    if (kind == CardKind.voucher) {
+      return raw.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
+    }
+    return raw.replaceAll(RegExp(r'\D'), '');
+  }
+
+  static String normalizePin(String raw, CardKind kind) {
+    if (kind == CardKind.voucher) return '';
+    return raw.replaceAll(RegExp(r'\D'), '');
+  }
 
   bool get isExpired =>
       expiresAt != null &&
@@ -138,6 +177,12 @@ class GiftCard {
   String get displayType {
     final catalog = promoCatalog;
     if (catalog != null) return catalog.shortLabel;
+    if (isVoucher) {
+      if (productScope != null && productScope!.trim().isNotEmpty) {
+        return productScope!.trim();
+      }
+      return 'Bon rabatowy Żabka';
+    }
     return ZabkaCardProfiles.labelFor(profileId, productScope);
   }
 
@@ -152,6 +197,9 @@ class GiftCard {
   }
 
   String get formattedCardNumber {
+    if (isVoucher) {
+      return cardNumber.trim().toUpperCase();
+    }
     final digits = cardNumber.replaceAll(RegExp(r'\s+'), '');
     final buffer = StringBuffer();
     for (var i = 0; i < digits.length; i++) {
@@ -163,6 +211,7 @@ class GiftCard {
 
   GiftCard copyWith({
     int? id,
+    CardKind? cardKind,
     int? promoCodeId,
     String? promoCodeValue,
     String? cardNumber,
@@ -176,7 +225,9 @@ class GiftCard {
     int? balanceGrosze,
     bool? balanceIsEstimated,
     DateTime? expiresAt,
+    bool clearExpiresAt = false,
     String? expiresAtRaw,
+    bool clearExpiresAtRaw = false,
     DateTime? lastCheckedAt,
     bool? needsRefresh,
     DateTime? markedUsedAt,
@@ -188,11 +239,13 @@ class GiftCard {
     String? walletAppleUrl,
     String? walletGoogleUrl,
     String? redeemInstruction,
+    bool clearRedeemInstruction = false,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
     return GiftCard(
       id: id ?? this.id,
+      cardKind: cardKind ?? this.cardKind,
       promoCodeId: promoCodeId ?? this.promoCodeId,
       promoCodeValue: promoCodeValue ?? this.promoCodeValue,
       cardNumber: cardNumber ?? this.cardNumber,
@@ -203,8 +256,9 @@ class GiftCard {
       notes: clearNotes ? null : (notes ?? this.notes),
       balanceGrosze: balanceGrosze ?? this.balanceGrosze,
       balanceIsEstimated: balanceIsEstimated ?? this.balanceIsEstimated,
-      expiresAt: expiresAt ?? this.expiresAt,
-      expiresAtRaw: expiresAtRaw ?? this.expiresAtRaw,
+      expiresAt: clearExpiresAt ? null : (expiresAt ?? this.expiresAt),
+      expiresAtRaw:
+          clearExpiresAtRaw ? null : (expiresAtRaw ?? this.expiresAtRaw),
       lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
       needsRefresh: needsRefresh ?? this.needsRefresh,
       markedUsedAt:
@@ -215,7 +269,9 @@ class GiftCard {
       walletShareUrl: walletShareUrl ?? this.walletShareUrl,
       walletAppleUrl: walletAppleUrl ?? this.walletAppleUrl,
       walletGoogleUrl: walletGoogleUrl ?? this.walletGoogleUrl,
-      redeemInstruction: redeemInstruction ?? this.redeemInstruction,
+      redeemInstruction: clearRedeemInstruction
+          ? null
+          : (redeemInstruction ?? this.redeemInstruction),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -224,6 +280,7 @@ class GiftCard {
   Map<String, Object?> toDbMap() {
     return {
       if (id != null) 'id': id,
+      'card_kind': cardKind.dbValue,
       'promo_code_id': promoCodeId,
       'promo_code_value': promoCodeValue,
       'card_number': cardNumber,
@@ -255,6 +312,7 @@ class GiftCard {
     final now = DateTime.now();
     return GiftCard(
       id: map['id'] as int?,
+      cardKind: CardKind.fromDb(map['card_kind'] as String?),
       promoCodeId: map['promo_code_id'] as int?,
       promoCodeValue: map['promo_code_value'] as String?,
       cardNumber: (map['card_number'] as String?) ?? '',
@@ -283,6 +341,7 @@ class GiftCard {
   }
 
   Map<String, dynamic> toBackupJson() => {
+        'card_kind': cardKind.dbValue,
         'promo_code_value': promoCodeValue,
         'card_number': cardNumber,
         'pin': pin,
@@ -313,6 +372,7 @@ class GiftCard {
     final rawDetails = json['details'];
     final rawEvents = json['events'];
     return GiftCard(
+      cardKind: CardKind.fromDb(json['card_kind'] as String?),
       promoCodeValue: json['promo_code_value'] as String?,
       cardNumber: (json['card_number'] as String? ?? '').trim(),
       pin: (json['pin'] as String? ?? '').trim(),

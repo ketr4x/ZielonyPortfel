@@ -7,6 +7,10 @@ enum PromoCatalogId {
     shortLabel: 'Milka / Gaming (30 zł)',
     nominalText: '30 zł',
     sourceHint: 'gaming.zabka.pl',
+    summarySubtitle:
+        'Słodycze Milka, Nussbeisser, Oreo, Prince Polo, Delicje + Steam, PS Store, Xbox, Nintendo, Roblox, Epic, Google Play, LoL',
+    isVoucherCatalog: false,
+    defaultNominalGrosze: 3000,
   ),
   sevenDaysGaming(
     id: '7days_gaming',
@@ -14,6 +18,23 @@ enum PromoCatalogId {
     shortLabel: '7Days Gaming (20 zł)',
     nominalText: '20 zł',
     sourceHint: 'gameticon.com/mondelez',
+    summarySubtitle:
+        'Rogale 7Days + Allegro, Amazon, Netflix, Zalando, Empik, Apple, Modivo, Multikino, Douglas, Sportano, FlixBus, PS Store, Xbox, Nintendo, Roblox, Epic, Google Play, LoL (bez Steam)',
+    isVoucherCatalog: false,
+    defaultNominalGrosze: 2000,
+  ),
+  pepsiGrajOSzame(
+    id: 'pepsi_graj_o_szame',
+    title: 'Pepsi Graj o Szamę',
+    shortLabel: 'Pepsi Graj o Szamę',
+    nominalText: '10 / 20 zł',
+    sourceHint: 'Joy by PepsiCo (Bon Żabka)',
+    summarySubtitle:
+        'Bon 10 zł lub 20 zł na wybrane produkty gastronomiczne Żabka: Pizza na wynos, Zapiekanki, Tosty, Frytki (na ciepło i chłodzone/mrożone)',
+    isVoucherCatalog: true,
+    defaultNominalGrosze: 1000,
+    defaultExpiryRaw: '30.09.2027',
+    termsUrl: PromoProductCatalog.zabkaVouchersTermsUrl,
   );
 
   const PromoCatalogId({
@@ -22,6 +43,11 @@ enum PromoCatalogId {
     required this.shortLabel,
     required this.nominalText,
     required this.sourceHint,
+    required this.summarySubtitle,
+    required this.isVoucherCatalog,
+    this.defaultNominalGrosze,
+    this.defaultExpiryRaw,
+    this.termsUrl,
   });
 
   final String id;
@@ -29,6 +55,14 @@ enum PromoCatalogId {
   final String shortLabel;
   final String nominalText;
   final String sourceHint;
+  final String summarySubtitle;
+  final bool isVoucherCatalog;
+  final int? defaultNominalGrosze;
+  final String? defaultExpiryRaw;
+  final String? termsUrl;
+
+  static List<PromoCatalogId> get voucherCatalogs =>
+      values.where((c) => c.isVoucherCatalog).toList(growable: false);
 }
 
 class PromoProductItem {
@@ -54,6 +88,10 @@ class PromoProductCatalog {
   PromoProductCatalog._();
 
   static const String milkaProfileUuid = '9192ce4a-00db-45e1-bfa5-6afcb3bded6d';
+  static const String zabkaVouchersTermsUrl =
+      'https://www.zabka.pl/wygodne-uslugi/bony-towarowe-zabka';
+  static const String defaultVoucherRedeemRules =
+      'Bon do jednorazowego wykorzystania. Poinformuj sprzedawcę przed płatnością. Gdy wartość zakupu przekracza nominał, dopłać różnicę gotówką lub kartą; gdy jest niższa, reszta nie jest wydawana. Nie działa w Żabka Nano i sklepie mobilnym Żabka.';
 
   /// Resolves which promotional product catalog applies to a given [GiftCard].
   static PromoCatalogId? resolveForCard(GiftCard card) {
@@ -64,6 +102,14 @@ class PromoProductCatalog {
     // Respect explicit manual override to universal card.
     if (scope.contains('uniwersal')) {
       return null;
+    }
+
+    if (scope.contains('pepsi') ||
+        scope.contains('graj o szam') ||
+        scope.contains('szamę') ||
+        scope.contains('szame') ||
+        notes.contains('graj o szam')) {
+      return PromoCatalogId.pepsiGrajOSzame;
     }
 
     if (scope.contains('7days') ||
@@ -84,10 +130,31 @@ class PromoProductCatalog {
     return null;
   }
 
+  /// Resolves a voucher promotion catalog from a free-text promotion name.
+  static PromoCatalogId? resolveVoucherPromotionByName(String? name) {
+    if (name == null || name.trim().isEmpty) return null;
+    final lower = name.trim().toLowerCase();
+    for (final cat in PromoCatalogId.voucherCatalogs) {
+      if (lower == cat.title.toLowerCase() ||
+          lower == cat.shortLabel.toLowerCase() ||
+          lower == cat.id) {
+        return cat;
+      }
+    }
+    if (lower.contains('pepsi') ||
+        lower.contains('graj o szam') ||
+        lower.contains('szamę') ||
+        lower.contains('szame')) {
+      return PromoCatalogId.pepsiGrajOSzame;
+    }
+    return null;
+  }
+
   static List<PromoProductItem> productsFor(PromoCatalogId catalog) {
     return switch (catalog) {
       PromoCatalogId.milkaNussbeisserGaming => milkaNussbeisserProducts,
       PromoCatalogId.sevenDaysGaming => sevenDaysProducts,
+      PromoCatalogId.pepsiGrajOSzame => pepsiGrajOSzameProducts,
     };
   }
 
@@ -360,5 +427,39 @@ class PromoProductCatalog {
     PromoProductItem(name: 'Epic Gift Card 50 - 600 PLN', indexCode: '80226547', ean: '4255839728137', category: 'Gaming'),
     PromoProductItem(name: 'League of Legends 40 PLN', indexCode: '80227889', ean: '4251755650217', category: 'Gaming', nominalGrosze: 4000),
     PromoProductItem(name: 'League of Legends 80 PLN', indexCode: '80227468', ean: '4251755650224', category: 'Gaming', nominalGrosze: 8000),
+  ];
+
+  /// Full list of 23 eligible Żabka food products for the "Pepsi Graj o Szamę" 10 zł voucher.
+  static const List<PromoProductItem> pepsiGrajOSzameProducts = [
+    // --- Pizza ---
+    PromoProductItem(name: 'PIZZA NA WYNOS MARGHERITA 410G NA CIE MW', indexCode: '80412801', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA NA WYNOS PEPPERONI 412G NA CIEP MW', indexCode: '80412811', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA WYNOS CAPRICCIOSA 480G NA CIEPŁ MW', indexCode: '80413033', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA WYNOS BBQ Z KURCZ 516G NA CIEPŁ MW', indexCode: '80413384', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA NA WYNOS MARGHERITA 410G MW', indexCode: '12020693', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA NA WYNOS PEPPERONI 412G MW', indexCode: '12020760', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA NA WYNOS CAPRICCIOSA 480G MW', indexCode: '12021425', category: 'Pizza'),
+    PromoProductItem(name: 'PIZZA NA WYNOS BBQ Z KURCZAKIEM 516G MW', indexCode: '12024757', category: 'Pizza'),
+
+    // --- Zapiekanki ---
+    PromoProductItem(name: 'ZAPIEKANKA KURCZAK SER 220G NA CIEPŁO MW', indexCode: '80412473', category: 'Zapiekanki'),
+    PromoProductItem(name: 'ZAPIEKANKA PO ZBÓJU 230G NA CIEPŁO MW', indexCode: '80413011', category: 'Zapiekanki'),
+    PromoProductItem(name: 'ZAPIEKANKA SALAM SER 202G NEW NA CIEP MW', indexCode: '80413651', category: 'Zapiekanki'),
+    PromoProductItem(name: 'ZAPIEKANKA PIECZ SER 205G NEW NA CIEP MW', indexCode: '80413652', category: 'Zapiekanki'),
+    PromoProductItem(name: 'ZAPIEKANKA KURCZAK SER 220G MW', indexCode: '12018989', category: 'Zapiekanki'),
+    PromoProductItem(name: 'ZAPIEKANKA Z PIECZARKAMI I SEREM 205G MW', indexCode: '12026916', category: 'Zapiekanki'),
+    PromoProductItem(name: 'ZAPIEKANKA Z SEREM I SALAMI 202G MW', indexCode: '12026957', category: 'Zapiekanki'),
+
+    // --- Tosty ---
+    PromoProductItem(name: 'TOST Z PIECZARKAMI I SEREM 185G CHŁOD MW', indexCode: '12026106', category: 'Tosty'),
+    PromoProductItem(name: 'TOST Z KURCZAK I BEKON NEW 166G CHŁO MW', indexCode: '12026940', category: 'Tosty'),
+    PromoProductItem(name: 'TOST Z SZYNKĄ I SEREM NEW 161G CHŁODZ MW', indexCode: '12026959', category: 'Tosty'),
+    PromoProductItem(name: 'TOST Z PIECZARK I SEREM 185G NA CIEP MW', indexCode: '80413481', category: 'Tosty'),
+    PromoProductItem(name: 'TOST Z SZYNKĄ I SEREM NEW 161G NA CIE MW', indexCode: '80413681', category: 'Tosty'),
+    PromoProductItem(name: 'TOST Z KURCZ I BEKON NEW 166G NA CIEP MW', indexCode: '80413691', category: 'Tosty'),
+
+    // --- Frytki ---
+    PromoProductItem(name: 'ZK FRYTKI 150G MROŻ MW', indexCode: '12013239', category: 'Frytki'),
+    PromoProductItem(name: 'FRYTKI 150G MW', indexCode: '80411512', category: 'Frytki'),
   ];
 }

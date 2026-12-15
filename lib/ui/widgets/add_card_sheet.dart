@@ -4,6 +4,8 @@ import '../../models/promo_code.dart';
 import '../../services/zabka_html_parser.dart';
 import '../../state/wallet_controller.dart';
 
+export 'add_voucher_sheet.dart' show showAddVoucherSheet;
+
 Future<void> showAddManualCardSheet(
   BuildContext context,
   WalletController controller,
@@ -83,7 +85,7 @@ class _AddManualCardSheetState extends State<_AddManualCardSheet> {
     if (!mounted) return;
     Navigator.of(context).pop();
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Zapisano kartę i zaktualizowano kopię.')),
+      const SnackBar(content: Text('Zapisano kartę.')),
     );
   }
 
@@ -104,7 +106,7 @@ class _AddManualCardSheetState extends State<_AddManualCardSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Dodaj kartę Żabka ręcznie',
+                'Dodaj kartę Żabka',
                 style: Theme.of(context)
                     .textTheme
                     .titleLarge
@@ -316,7 +318,7 @@ class _BulkAddPromoCodesSheetState extends State<_BulkAddPromoCodesSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Masowe dodawanie kodów',
+              'Dodaj kody promocyjne',
               style: Theme.of(context)
                   .textTheme
                   .titleLarge
@@ -324,16 +326,22 @@ class _BulkAddPromoCodesSheetState extends State<_BulkAddPromoCodesSheet> {
             ),
             const SizedBox(height: 12),
             SegmentedButton<PromoCampaign>(
+              showSelectedIcon: false,
               segments: const [
                 ButtonSegment(
                   value: PromoCampaign.gamingZabka,
-                  label: Text('Gamingcards'),
-                  icon: Icon(Icons.sports_esports),
+                  label: Text('Gaming', overflow: TextOverflow.ellipsis),
+                  icon: Icon(Icons.sports_esports, size: 18),
                 ),
                 ButtonSegment(
                   value: PromoCampaign.sevenDaysGameticon,
-                  label: Text('7Days'),
-                  icon: Icon(Icons.bakery_dining),
+                  label: Text('7Days', overflow: TextOverflow.ellipsis),
+                  icon: Icon(Icons.bakery_dining, size: 18),
+                ),
+                ButtonSegment(
+                  value: PromoCampaign.pepsiGrajOSzame,
+                  label: Text('Pepsi', overflow: TextOverflow.ellipsis),
+                  icon: Icon(Icons.local_pizza, size: 18),
                 ),
               ],
               selected: {_campaign},
@@ -345,10 +353,15 @@ class _BulkAddPromoCodesSheetState extends State<_BulkAddPromoCodesSheet> {
               maxLines: 6,
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                labelText: 'Wklej kody (każdy w nowej linii)',
-                hintText: _campaign == PromoCampaign.gamingZabka
-                    ? 'ABC1234567\nDEF8901234'
-                    : 'KOD7DAYS01\nKOD7DAYS02',
+                labelText: _campaign == PromoCampaign.pepsiGrajOSzame
+                    ? 'Wklej kody spod zawleczek (każdy w nowej linii)'
+                    : 'Wklej kody (każdy w nowej linii)',
+                hintText: switch (_campaign) {
+                  PromoCampaign.gamingZabka => 'ABC1234567\nDEF8901234',
+                  PromoCampaign.sevenDaysGameticon => 'KOD7DAYS01\nKOD7DAYS02',
+                  PromoCampaign.pepsiGrajOSzame => 'PEPSI001\nPEPSI002',
+                  PromoCampaign.other => 'KOD001\nKOD002',
+                },
                 alignLabelWithHint: true,
               ),
             ),
@@ -359,10 +372,10 @@ class _BulkAddPromoCodesSheetState extends State<_BulkAddPromoCodesSheet> {
                 keyboardType: TextInputType.number,
                 maxLength: 6,
                 decoration: InputDecoration(
-                  labelText: 'Nadpisz 6-cyfrowy PIN dostępu (opcjonalnie)',
+                  labelText: 'Inny 6-cyfrowy PIN (opcjonalnie)',
                   helperText: defaultPin.isNotEmpty
-                      ? 'Puste = użyje domyślnego PIN-u z Ustawień ($defaultPin)'
-                      : 'Brak domyślnego PIN-u — ustaw go w Ustawieniach lub wpisz tutaj',
+                      ? 'Domyślnie użyje PIN-u z Ustawień ($defaultPin)'
+                      : 'Ustaw domyślny PIN w Ustawieniach albo wpisz tutaj',
                   counterText: '',
                 ),
               ),

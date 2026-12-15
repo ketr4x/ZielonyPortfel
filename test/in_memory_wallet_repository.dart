@@ -159,7 +159,11 @@ class InMemoryWalletRepository implements WalletRepository {
 
   @override
   Future<GiftCard?> getGiftCardByNumber(String cardNumber) async {
-    final norm = cardNumber.replaceAll(RegExp(r'\D'), '');
+    final hasLetters = RegExp(r'[A-Za-z]').hasMatch(cardNumber);
+    final norm = GiftCard.normalizeIdentifier(
+      cardNumber,
+      hasLetters ? CardKind.voucher : CardKind.giftCard,
+    );
     for (final c in _cards) {
       if (c.cardNumber == norm) return c;
     }
@@ -168,16 +172,28 @@ class InMemoryWalletRepository implements WalletRepository {
 
   @override
   Future<GiftCard> upsertGiftCard(GiftCard card) async {
-    final norm = card.cardNumber.replaceAll(RegExp(r'\D'), '');
+    final norm = GiftCard.normalizeIdentifier(card.cardNumber, card.cardKind);
+    final normPin = GiftCard.normalizePin(card.pin, card.cardKind);
     final idx = _cards.indexWhere((c) => c.cardNumber == norm);
     if (idx < 0) {
-      final created = card.copyWith(id: _nextCardId++, cardNumber: norm);
+      final created = card.copyWith(
+        id: _nextCardId++,
+        cardNumber: norm,
+        pin: normPin,
+        needsRefresh: card.isVoucher ? false : card.needsRefresh,
+      );
       _cards.add(created);
       return created;
     }
     final existing = _cards[idx];
+    final resolvedKind = existing.isVoucher || card.isVoucher
+        ? CardKind.voucher
+        : CardKind.giftCard;
     final merged = existing.copyWith(
-      pin: card.pin.isNotEmpty ? card.pin : existing.pin,
+      cardKind: resolvedKind,
+      pin: resolvedKind == CardKind.voucher
+          ? ''
+          : (normPin.isNotEmpty ? normPin : existing.pin),
       profileId: card.profileId ?? existing.profileId,
       productScope: card.productScope ?? existing.productScope,
       customGroup: card.customGroup ?? existing.customGroup,
@@ -186,10 +202,11 @@ class InMemoryWalletRepository implements WalletRepository {
       expiresAt: card.expiresAt ?? existing.expiresAt,
       expiresAtRaw: card.expiresAtRaw ?? existing.expiresAtRaw,
       lastCheckedAt: card.lastCheckedAt ?? existing.lastCheckedAt,
-      needsRefresh: card.needsRefresh,
+      needsRefresh: resolvedKind == CardKind.voucher ? false : card.needsRefresh,
       isArchived: card.isArchived,
       details: card.details.isNotEmpty ? card.details : existing.details,
       events: card.events.isNotEmpty ? card.events : existing.events,
+      redeemInstruction: card.redeemInstruction ?? existing.redeemInstruction,
       updatedAt: DateTime.now(),
     );
     _cards[idx] = merged;
@@ -228,6 +245,12 @@ class InMemoryWalletRepository implements WalletRepository {
     bool clearNotes = false,
     int? balanceGrosze,
     bool? balanceIsEstimated,
+    DateTime? expiresAt,
+    bool clearExpiresAt = false,
+    String? expiresAtRaw,
+    bool clearExpiresAtRaw = false,
+    String? redeemInstruction,
+    bool clearRedeemInstruction = false,
     bool? needsRefresh,
     DateTime? markedUsedAt,
     bool clearMarkedUsedAt = false,
@@ -244,6 +267,12 @@ class InMemoryWalletRepository implements WalletRepository {
       clearNotes: clearNotes,
       balanceGrosze: balanceGrosze,
       balanceIsEstimated: balanceIsEstimated,
+      expiresAt: expiresAt,
+      clearExpiresAt: clearExpiresAt,
+      expiresAtRaw: expiresAtRaw,
+      clearExpiresAtRaw: clearExpiresAtRaw,
+      redeemInstruction: redeemInstruction,
+      clearRedeemInstruction: clearRedeemInstruction,
       needsRefresh: needsRefresh,
       markedUsedAt: markedUsedAt,
       clearMarkedUsedAt: clearMarkedUsedAt,
@@ -342,7 +371,7 @@ class InMemoryWalletRepository implements WalletRepository {
       }
     }
     for (final c in cards) {
-      final norm = c.cardNumber.replaceAll(RegExp(r'\D'), '');
+      final norm = GiftCard.normalizeIdentifier(c.cardNumber, c.cardKind);
       if (!_cards.any((x) => x.cardNumber == norm)) {
         await upsertGiftCard(c);
         cardsAdded++;

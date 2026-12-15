@@ -13,7 +13,7 @@ class AppDatabase implements WalletRepository {
   AppDatabase({Database? testDatabase}) : _db = testDatabase;
 
   static const _dbName = 'zielony_portfel.db';
-  static const _dbVersion = 3;
+  static const _dbVersion = 4;
 
   Database? _db;
 
@@ -43,6 +43,11 @@ class AppDatabase implements WalletRepository {
             'ALTER TABLE gift_cards ADD COLUMN balance_is_estimated INTEGER NOT NULL DEFAULT 0',
           );
         }
+        if (oldVersion < 4) {
+          await db.execute(
+            "ALTER TABLE gift_cards ADD COLUMN card_kind TEXT NOT NULL DEFAULT 'gift_card'",
+          );
+        }
       },
     );
     return _db!;
@@ -68,6 +73,7 @@ class AppDatabase implements WalletRepository {
     await db.execute('''
       CREATE TABLE gift_cards (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        card_kind TEXT NOT NULL DEFAULT 'gift_card',
         promo_code_id INTEGER,
         promo_code_value TEXT,
         card_number TEXT NOT NULL UNIQUE,
@@ -338,7 +344,11 @@ class AppDatabase implements WalletRepository {
   @override
   Future<GiftCard?> getGiftCardByNumber(String cardNumber) async {
     final db = await database;
-    final normalized = cardNumber.replaceAll(RegExp(r'\D'), '');
+    final hasLetters = RegExp(r'[A-Za-z]').hasMatch(cardNumber);
+    final normalized = GiftCard.normalizeIdentifier(
+      cardNumber,
+      hasLetters ? CardKind.voucher : CardKind.giftCard,
+    );
     final rows = await db.query(
       'gift_cards',
       where: 'card_number = ?',
@@ -413,8 +423,14 @@ class AppDatabase implements WalletRepository {
     GiftCard incoming,
   ) async {
     final now = DateTime.now();
-    final normalizedNumber = incoming.cardNumber.replaceAll(RegExp(r'\D'), '');
-    final normalizedPin = incoming.pin.replaceAll(RegExp(r'\D'), '');
+    final normalizedNumber = GiftCard.normalizeIdentifier(
+      incoming.cardNumber,
+      incoming.cardKind,
+    );
+    final normalizedPin = GiftCard.normalizePin(
+      incoming.pin,
+      incoming.cardKind,
+    );
 
     final existingRows = await txn.query(
       'gift_cards',
@@ -427,6 +443,7 @@ class AppDatabase implements WalletRepository {
       final toInsert = incoming.copyWith(
         cardNumber: normalizedNumber,
         pin: normalizedPin,
+        needsRefresh: incoming.isVoucher ? false : incoming.needsRefresh,
         updatedAt: now,
       );
       final id = await txn.insert('gift_cards', toInsert.toDbMap());
@@ -434,10 +451,15 @@ class AppDatabase implements WalletRepository {
     }
 
     final existing = GiftCard.fromDbMap(existingRows.first);
+    final resolvedKind =
+        existing.isVoucher || incoming.isVoucher ? CardKind.voucher : CardKind.giftCard;
     final merged = existing.copyWith(
+      cardKind: resolvedKind,
       promoCodeId: incoming.promoCodeId ?? existing.promoCodeId,
       promoCodeValue: incoming.promoCodeValue ?? existing.promoCodeValue,
-      pin: normalizedPin.isNotEmpty ? normalizedPin : existing.pin,
+      pin: resolvedKind == CardKind.voucher
+          ? ''
+          : (normalizedPin.isNotEmpty ? normalizedPin : existing.pin),
       profileId: incoming.profileId ?? existing.profileId,
       productScope: incoming.productScope ?? existing.productScope,
       customGroup: incoming.customGroup ?? existing.customGroup,
@@ -449,7 +471,7 @@ class AppDatabase implements WalletRepository {
       expiresAt: incoming.expiresAt ?? existing.expiresAt,
       expiresAtRaw: incoming.expiresAtRaw ?? existing.expiresAtRaw,
       lastCheckedAt: incoming.lastCheckedAt ?? existing.lastCheckedAt,
-      needsRefresh: incoming.needsRefresh,
+      needsRefresh: resolvedKind == CardKind.voucher ? false : incoming.needsRefresh,
       markedUsedAt: incoming.markedUsedAt ?? existing.markedUsedAt,
       isArchived: incoming.isArchived,
       details: incoming.details.isNotEmpty ? incoming.details : existing.details,
@@ -482,6 +504,12 @@ class AppDatabase implements WalletRepository {
     bool clearNotes = false,
     int? balanceGrosze,
     bool? balanceIsEstimated,
+    DateTime? expiresAt,
+    bool clearExpiresAt = false,
+    String? expiresAtRaw,
+    bool clearExpiresAtRaw = false,
+    String? redeemInstruction,
+    bool clearRedeemInstruction = false,
     bool? needsRefresh,
     DateTime? markedUsedAt,
     bool clearMarkedUsedAt = false,
@@ -506,6 +534,21 @@ class AppDatabase implements WalletRepository {
     if (balanceGrosze != null) values['balance_grosze'] = balanceGrosze;
     if (balanceIsEstimated != null) {
       values['balance_is_estimated'] = balanceIsEstimated ? 1 : 0;
+    }
+    if (clearExpiresAt) {
+      values['expires_at'] = null;
+    } else if (expiresAt != null) {
+      values['expires_at'] = expiresAt.toIso8601String();
+    }
+    if (clearExpiresAtRaw) {
+      values['expires_at_raw'] = null;
+    } else if (expiresAtRaw != null) {
+      values['expires_at_raw'] = expiresAtRaw;
+    }
+    if (clearRedeemInstruction) {
+      values['redeem_instruction'] = null;
+    } else if (redeemInstruction != null) {
+      values['redeem_instruction'] = redeemInstruction;
     }
     if (needsRefresh != null) values['needs_refresh'] = needsRefresh ? 1 : 0;
     if (clearMarkedUsedAt) {
@@ -723,7 +766,10 @@ class AppDatabase implements WalletRepository {
       }
 
       for (final card in cards) {
-        final normalized = card.cardNumber.replaceAll(RegExp(r'\D'), '');
+        final normalized = GiftCard.normalizeIdentifier(
+          card.cardNumber,
+          card.cardKind,
+        );
         if (normalized.isEmpty) continue;
 
         final linkedPromoId = card.promoCodeValue != null
@@ -742,6 +788,7 @@ class AppDatabase implements WalletRepository {
             card
                 .copyWith(
                   cardNumber: normalized,
+                  pin: GiftCard.normalizePin(card.pin, card.cardKind),
                   promoCodeId: linkedPromoId,
                 )
                 .toDbMap()
@@ -756,25 +803,36 @@ class AppDatabase implements WalletRepository {
           final incomingNewerUpdate = card.updatedAt.isAfter(existing.updatedAt);
 
           if (incomingNewerCheck || incomingNewerUpdate) {
+            final resolvedKind =
+                existing.isVoucher || card.isVoucher ? CardKind.voucher : CardKind.giftCard;
             final merged = existing.copyWith(
+              cardKind: resolvedKind,
               promoCodeId: existing.promoCodeId ?? linkedPromoId,
               promoCodeValue: existing.promoCodeValue ?? card.promoCodeValue,
-              pin: card.pin.isNotEmpty ? card.pin : existing.pin,
+              pin: resolvedKind == CardKind.voucher
+                  ? ''
+                  : (card.pin.isNotEmpty ? card.pin : existing.pin),
               profileId: card.profileId ?? existing.profileId,
               productScope: card.productScope ?? existing.productScope,
               customGroup: card.customGroup ?? existing.customGroup,
               notes: card.notes ?? existing.notes,
-              balanceGrosze: incomingNewerCheck
-                  ? (card.balanceGrosze ?? existing.balanceGrosze)
-                  : (existing.balanceGrosze ?? card.balanceGrosze),
+              balanceGrosze: resolvedKind == CardKind.voucher
+                  ? (incomingNewerUpdate
+                      ? (card.balanceGrosze ?? existing.balanceGrosze)
+                      : (existing.balanceGrosze ?? card.balanceGrosze))
+                  : (incomingNewerCheck
+                      ? (card.balanceGrosze ?? existing.balanceGrosze)
+                      : (existing.balanceGrosze ?? card.balanceGrosze)),
               expiresAt: card.expiresAt ?? existing.expiresAt,
               expiresAtRaw: card.expiresAtRaw ?? existing.expiresAtRaw,
               lastCheckedAt: incomingNewerCheck
                   ? card.lastCheckedAt
                   : existing.lastCheckedAt,
-              needsRefresh: incomingNewerUpdate
-                  ? card.needsRefresh
-                  : existing.needsRefresh,
+              needsRefresh: resolvedKind == CardKind.voucher
+                  ? false
+                  : (incomingNewerUpdate
+                      ? card.needsRefresh
+                      : existing.needsRefresh),
               isArchived: incomingNewerUpdate
                   ? card.isArchived
                   : existing.isArchived,

@@ -92,22 +92,38 @@ class ZabkaCardProfiles {
     return 'Inna / nieznana';
   }
 
-  static Color colorFor(String? profileId, String? fallbackScope) {
+  static Color colorFor(
+    String? profileId,
+    String? fallbackScope, {
+    bool isVoucher = false,
+  }) {
     final profile = resolve(profileId);
     if (profile != null) return profile.color;
     final scope = (fallbackScope ?? '').toLowerCase();
+    if (scope.contains('pepsi') || scope.contains('szam')) {
+      return const Color(0xFF004B93);
+    }
     if (scope.contains('7days')) return const Color(0xFF1565C0);
     if (scope.contains('gaming')) return const Color(0xFF00838F);
     if (scope.contains('milka')) return const Color(0xFF6A1B9A);
+    if (isVoucher) return const Color(0xFF00695C);
     return const Color(0xFF2E7D32);
   }
 
-  static IconData iconFor(String? profileId, String? fallbackScope) {
+  static IconData iconFor(
+    String? profileId,
+    String? fallbackScope, {
+    bool isVoucher = false,
+  }) {
     final profile = resolve(profileId);
     if (profile != null) return profile.icon;
     final scope = (fallbackScope ?? '').toLowerCase();
+    if (scope.contains('pepsi') || scope.contains('szam')) {
+      return Icons.local_pizza;
+    }
     if (scope.contains('7days')) return Icons.bakery_dining;
     if (scope.contains('gaming')) return Icons.sports_esports;
+    if (isVoucher) return Icons.local_offer;
     return Icons.card_giftcard;
   }
 }

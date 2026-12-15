@@ -89,8 +89,8 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
       appBar: AppBar(
         title: Text(
           widget.selectionMode
-              ? 'Wybierz produkt z regulaminu'
-              : (_selectedCatalog?.shortLabel ?? 'Produkty na kartach promo'),
+              ? 'Wybierz produkt'
+              : (_selectedCatalog?.shortLabel ?? 'Katalog produktów'),
         ),
       ),
       body: Column(
@@ -104,7 +104,7 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
                   onChanged: (v) => setState(() => _query = v),
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.search),
-                    hintText: 'Szukaj produktu, marki (Steam, Allegro, Milka), indeksu lub EAN...',
+                    hintText: 'Szukaj produktu, marki lub EAN...',
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -113,7 +113,7 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
                   child: Row(
                     children: [
                       ChoiceChip(
-                        label: const Text('Obie promocje'),
+                        label: const Text('Wszystkie promocje'),
                         selected: _selectedCatalog == null,
                         onSelected: (_) => setState(() {
                           _selectedCatalog = null;
@@ -205,15 +205,17 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
                     itemBuilder: (context, index) {
                       final entry = entries[index];
                       final item = entry.item;
-                      final isMilka =
-                          entry.catalog == PromoCatalogId.milkaNussbeisserGaming;
-                      final badgeColor = isMilka
-                          ? (colors.isDark
-                              ? const Color(0xFFCE93D8)
-                              : const Color(0xFF6A1B9A))
-                          : (colors.isDark
-                              ? const Color(0xFF90CAF9)
-                              : const Color(0xFF1565C0));
+                      final badgeColor = switch (entry.catalog) {
+                        PromoCatalogId.milkaNussbeisserGaming => colors.isDark
+                            ? const Color(0xFFCE93D8)
+                            : const Color(0xFF6A1B9A),
+                        PromoCatalogId.sevenDaysGaming => colors.isDark
+                            ? const Color(0xFF90CAF9)
+                            : const Color(0xFF1565C0),
+                        PromoCatalogId.pepsiGrajOSzame => colors.isDark
+                            ? const Color(0xFF64B5F6)
+                            : const Color(0xFF004B93),
+                      };
 
                       return Card(
                         child: ListTile(

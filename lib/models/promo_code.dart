@@ -1,6 +1,7 @@
 enum PromoCampaign {
   sevenDaysGameticon('7days_gameticon', '7Days (Gameticon)'),
   gamingZabka('gaming_zabka', 'Gamingcards (gaming.zabka.pl)'),
+  pepsiGrajOSzame('pepsi_graj_o_szame', 'Pepsi Graj o Szamę (Joy)'),
   other('other', 'Inna promocja');
 
   const PromoCampaign(this.dbValue, this.label);
@@ -8,10 +9,14 @@ enum PromoCampaign {
   final String dbValue;
   final String label;
 
+  /// Campaigns that share interchangeable Mondelez/Żabka code formats and support
+  /// cross-campaign move + automatic exhaustion when failing on all of them.
   static const Set<PromoCampaign> activeRedeemCampaigns = {
     PromoCampaign.gamingZabka,
     PromoCampaign.sevenDaysGameticon,
   };
+
+  bool get supportsCrossCampaignMove => activeRedeemCampaigns.contains(this);
 
   static PromoCampaign fromDb(String? value) {
     for (final c in values) {
@@ -24,6 +29,7 @@ enum PromoCampaign {
 enum PromoCodeStatus {
   pending('pending', 'Oczekuje'),
   redeemed('redeemed', 'Zrealizowany'),
+  noWin('no_win', 'Brak wygranej'),
   invalid('invalid', 'Nieprawidłowy'),
   taken('taken', 'Zajęty'),
   error('error', 'Błąd'),
@@ -80,8 +86,11 @@ class PromoCode {
 
   bool canMoveTo(PromoCampaign target) =>
       status != PromoCodeStatus.redeemed &&
+      status != PromoCodeStatus.noWin &&
       !isExhausted &&
       campaign != target &&
+      campaign.supportsCrossCampaignMove &&
+      target.supportsCrossCampaignMove &&
       !failedCampaigns.contains(target);
 
   PromoCode copyWith({

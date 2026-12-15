@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../data/promo_product_catalog.dart';
 import '../../models/card_profile.dart';
 import '../../models/gift_card.dart';
+import '../../services/zabka_html_parser.dart';
 import '../../state/wallet_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/formatters.dart';
@@ -37,8 +38,11 @@ class CardDetailScreen extends StatelessWidget {
         }
         final card = match.first;
         final colors = AppColors.of(context);
-        final color =
-            ZabkaCardProfiles.colorFor(card.profileId, card.productScope);
+        final color = ZabkaCardProfiles.colorFor(
+          card.profileId,
+          card.productScope,
+          isVoucher: card.isVoucher,
+        );
 
         return Scaffold(
           appBar: AppBar(
@@ -58,12 +62,13 @@ class CardDetailScreen extends StatelessWidget {
                       !card.isArchived,
                     );
                     if (context.mounted) {
+                      final noun = card.isVoucher ? 'bon' : 'kartę';
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
                             card.isArchived
-                                ? 'Przywrócono kartę z archiwum.'
-                                : 'Przeniesiono kartę do archiwum.',
+                                ? 'Przywrócono $noun z archiwum.'
+                                : 'Przeniesiono $noun do archiwum.',
                           ),
                         ),
                       );
@@ -72,9 +77,13 @@ class CardDetailScreen extends StatelessWidget {
                     final confirm = await showDialog<bool>(
                       context: context,
                       builder: (ctx) => AlertDialog(
-                        title: const Text('Trwale usunąć kartę?'),
+                        title: Text(
+                          card.isVoucher
+                              ? 'Usunąć bon na stałe?'
+                              : 'Usunąć kartę na stałe?',
+                        ),
                         content: const Text(
-                          'Ta operacja bezpowrotnie usunie kartę z bazy danych. Zalecamy archiwizację zamiast usuwania.',
+                          'Usuniętego wpisu nie da się przywrócić. Lepiej użyć archiwizacji.',
                         ),
                         actions: [
                           TextButton(
@@ -86,7 +95,7 @@ class CardDetailScreen extends StatelessWidget {
                               backgroundColor: Colors.red.shade700,
                             ),
                             onPressed: () => Navigator.pop(ctx, true),
-                            child: const Text('Usuń trwale'),
+                            child: const Text('Usuń na stałe'),
                           ),
                         ],
                       ),
@@ -149,9 +158,13 @@ class CardDetailScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  card.balanceIsEstimated
-                                      ? 'Saldo szacowane (do potwierdzenia na zabka.pl)'
-                                      : 'Sprawdzono: ${AppFormatters.dateTime(card.lastCheckedAt)}',
+                                  card.isVoucher
+                                      ? (card.isDepleted
+                                          ? 'Bon wykorzystany'
+                                          : 'Bon jednorazowy • bez PIN-u')
+                                      : (card.balanceIsEstimated
+                                          ? 'Saldo szacowane — odśwież po kasie'
+                                          : 'Sprawdzono: ${AppFormatters.dateTime(card.lastCheckedAt)}'),
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: card.balanceIsEstimated
@@ -211,28 +224,41 @@ class CardDetailScreen extends StatelessWidget {
                         children: [
                           ActionChip(
                             avatar: const Icon(Icons.copy, size: 16),
-                            label: Text(card.formattedCardNumber),
+                            label: Text(
+                              card.isVoucher
+                                  ? 'Kod: ${card.formattedCardNumber}'
+                                  : card.formattedCardNumber,
+                            ),
                             onPressed: () {
                               Clipboard.setData(
                                 ClipboardData(text: card.cardNumber),
                               );
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Skopiowano numer karty'),
+                                SnackBar(
+                                  content: Text(
+                                    card.isVoucher
+                                        ? 'Skopiowano kod bonu'
+                                        : 'Skopiowano numer karty',
+                                  ),
                                 ),
                               );
                             },
                           ),
-                          ActionChip(
-                            avatar: const Icon(Icons.pin, size: 16),
-                            label: Text('PIN: ${card.pin}'),
-                            onPressed: () {
-                              Clipboard.setData(ClipboardData(text: card.pin));
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Skopiowano PIN')),
-                              );
-                            },
-                          ),
+                          if (card.hasPin)
+                            ActionChip(
+                              avatar: const Icon(Icons.pin, size: 16),
+                              label: Text('PIN: ${card.pin}'),
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: card.pin),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Skopiowano PIN'),
+                                  ),
+                                );
+                              },
+                            ),
                         ],
                       ),
                       const SizedBox(height: 14),
@@ -247,7 +273,9 @@ class CardDetailScreen extends StatelessWidget {
                                       controller: controller,
                                       initialCards: [card],
                                       initialCardId: card.id,
-                                      title: 'Płatność przy kasie',
+                                      title: card.isVoucher
+                                          ? 'Bon przy kasie'
+                                          : 'Płatność przy kasie',
                                     ),
                                   ),
                                 );
@@ -258,43 +286,91 @@ class CardDetailScreen extends StatelessWidget {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        WebViewQueueScreen.balanceRefresh(
-                                      controller: controller,
-                                      cards: [card],
+                            child: card.isVoucher
+                                ? OutlinedButton.icon(
+                                    onPressed: () => _openUrl(
+                                      PromoProductCatalog.zabkaVouchersTermsUrl,
                                     ),
+                                    icon: const Icon(Icons.gavel_outlined),
+                                    label: const Text('Regulamin'),
+                                  )
+                                : OutlinedButton.icon(
+                                    onPressed: () {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) =>
+                                              WebViewQueueScreen.balanceRefresh(
+                                            controller: controller,
+                                            cards: [card],
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.refresh),
+                                    label: const Text('Odśwież saldo'),
                                   ),
-                                );
-                              },
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('Odśwież saldo'),
-                            ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 8),
                       SizedBox(
                         width: double.infinity,
-                        child: TextButton.icon(
-                          onPressed: () => controller.toggleNeedsRefresh(
-                            card.id!,
-                            !card.needsRefresh,
-                          ),
-                          icon: Icon(
-                            card.needsRefresh
-                                ? Icons.check_circle_outline
-                                : Icons.point_of_sale,
-                          ),
-                          label: Text(
-                            card.needsRefresh
-                                ? 'Usuń flagę „Do odświeżenia”'
-                                : 'Oznacz jako użyta przy kasie (do odświeżenia)',
-                          ),
-                        ),
+                        child: card.isVoucher
+                            ? TextButton.icon(
+                                onPressed: () async {
+                                  if (card.isDepleted) {
+                                    final restoredValue = card.promoCatalog
+                                            ?.defaultNominalGrosze ??
+                                        1000;
+                                    await controller.restoreCardCheckoutState(
+                                      cardId: card.id!,
+                                      previousBalanceGrosze: restoredValue,
+                                      previousBalanceIsEstimated: false,
+                                      previousNeedsRefresh: false,
+                                      previousMarkedUsedAt: null,
+                                      previousIsArchived: false,
+                                    );
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Przywrócono bon (${AppFormatters.grosze(restoredValue)}). Inną wartość ustawisz w edycji.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  } else {
+                                    await controller.markVoucherUsed(card.id!);
+                                  }
+                                },
+                                icon: Icon(
+                                  card.isDepleted
+                                      ? Icons.restore
+                                      : Icons.check_circle_outline,
+                                ),
+                                label: Text(
+                                  card.isDepleted
+                                      ? 'Przywróć jako aktywny'
+                                      : 'Oznacz jako zużyty',
+                                ),
+                              )
+                            : TextButton.icon(
+                                onPressed: () => controller.toggleNeedsRefresh(
+                                  card.id!,
+                                  !card.needsRefresh,
+                                ),
+                                icon: Icon(
+                                  card.needsRefresh
+                                      ? Icons.check_circle_outline
+                                      : Icons.point_of_sale,
+                                ),
+                                label: Text(
+                                  card.needsRefresh
+                                      ? 'Oznacz jako aktualną'
+                                      : 'Oznacz do odświeżenia',
+                                ),
+                              ),
                       ),
                     ],
                   ),
@@ -316,10 +392,7 @@ class CardDetailScreen extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: Text(
-                      card.promoCatalog ==
-                              PromoCatalogId.milkaNussbeisserGaming
-                          ? 'Słodycze Milka, Nussbeisser, Oreo, Prince Polo, Delicje + Steam, PS Store, Xbox, Nintendo, Roblox, Epic, Google Play, LoL'
-                          : 'Rogale 7Days + Allegro, Amazon, Netflix, Zalando, Empik, Apple, Modivo, Multikino, Douglas, Sportano, FlixBus, PS Store, Xbox, Nintendo, Roblox, Epic, Google Play, LoL (bez Steam)',
+                      card.promoCatalog!.summarySubtitle,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12),
@@ -347,14 +420,20 @@ class CardDetailScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Informacje o karcie',
+                        card.isVoucher
+                            ? 'Informacje o bonie'
+                            : 'Informacje o karcie',
                         style: Theme.of(context)
                             .textTheme
                             .titleMedium
                             ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 10),
-                      _InfoRow('Typ / profil', card.displayType),
+                      _InfoRow('Rodzaj', card.cardKind.label),
+                      _InfoRow(
+                        card.isVoucher ? 'Promocja' : 'Typ / profil',
+                        card.displayType,
+                      ),
                       if (card.customGroup != null &&
                           card.customGroup!.isNotEmpty)
                         _InfoRow('Moja grupa', card.customGroup!),
@@ -404,50 +483,87 @@ class CardDetailScreen extends StatelessWidget {
               ),
               const SizedBox(height: 14),
 
-              // Transaction history parsed from `events`
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            'Historia operacji',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
+              // Voucher redemption rules OR transaction history parsed from `events`
+              if (card.isVoucher)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Zasady realizacji bonu',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          card.redeemInstruction ??
+                              PromoProductCatalog.defaultVoucherRedeemRules,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colors.mutedText,
+                            height: 1.4,
                           ),
-                          const Spacer(),
-                          Text(
-                            '${card.events.length}',
-                            style: TextStyle(
-                              color: colors.mutedText,
-                              fontWeight: FontWeight.w600,
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: () => _openUrl(
+                            PromoProductCatalog.zabkaVouchersTermsUrl,
+                          ),
+                          icon: const Icon(Icons.open_in_new, size: 18),
+                          label: const Text('Regulamin bonów towarowych Żabka'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              'Historia operacji',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      if (card.events.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Text(
-                            'Brak pobranej historii. Kliknij „Odśwież saldo”, aby pobrać aktualne saldo i operacje z zabka.pl.',
-                            style: TextStyle(color: colors.mutedText),
-                          ),
-                        )
-                      else
-                        for (var i = 0; i < card.events.length; i++) ...[
-                          if (i > 0) const Divider(height: 16),
-                          _EventRow(event: card.events[i]),
-                        ],
-                    ],
+                            const Spacer(),
+                            Text(
+                              '${card.events.length}',
+                              style: TextStyle(
+                                color: colors.mutedText,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (card.events.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Text(
+                              'Brak historii. Kliknij „Odśwież saldo”, aby pobrać dane z zabka.pl.',
+                              style: TextStyle(color: colors.mutedText),
+                            ),
+                          )
+                        else
+                          for (var i = 0; i < card.events.length; i++) ...[
+                            if (i > 0) const Divider(height: 16),
+                            _EventRow(event: card.events[i]),
+                          ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
             ),
@@ -466,33 +582,51 @@ class CardDetailScreen extends StatelessWidget {
 
   Future<void> _showEditDialog(BuildContext context, GiftCard card) async {
     final result = await showDialog<
-        ({String pin, String scope, String? group, String notes})>(
+        ({
+          String pin,
+          String scope,
+          String? group,
+          String notes,
+          int? balanceGrosze,
+          DateTime? expiresAt,
+          bool clearExpiresAt,
+        })>(
       context: context,
       builder: (_) => _EditCardDialog(
         card: card,
         groupNames: controller.groups.map((g) => g.name).toList(),
+        voucherPresets: controller.knownVoucherPromotions,
       ),
     );
 
     if (result != null) {
       await controller.updateCardDetails(
         cardId: card.id!,
-        pin: result.pin.length == 4 ? result.pin : null,
+        pin: !card.isVoucher && result.pin.length == 4 ? result.pin : null,
         productScope: result.scope,
         customGroup: result.group,
         clearCustomGroup: result.group == null,
         notes: result.notes,
         clearNotes: result.notes.isEmpty,
+        balanceGrosze: card.isVoucher ? result.balanceGrosze : null,
+        balanceIsEstimated: card.isVoucher ? false : null,
+        expiresAt: card.isVoucher ? result.expiresAt : null,
+        clearExpiresAt: card.isVoucher && result.clearExpiresAt,
       );
     }
   }
 }
 
 class _EditCardDialog extends StatefulWidget {
-  const _EditCardDialog({required this.card, required this.groupNames});
+  const _EditCardDialog({
+    required this.card,
+    required this.groupNames,
+    required this.voucherPresets,
+  });
 
   final GiftCard card;
   final List<String> groupNames;
+  final List<String> voucherPresets;
 
   @override
   State<_EditCardDialog> createState() => _EditCardDialogState();
@@ -501,6 +635,8 @@ class _EditCardDialog extends StatefulWidget {
 class _EditCardDialogState extends State<_EditCardDialog> {
   late final TextEditingController _pinCtrl;
   late final TextEditingController _scopeCtrl;
+  late final TextEditingController _balanceCtrl;
+  late final TextEditingController _expiryCtrl;
   late final TextEditingController _notesCtrl;
   String? _selectedGroup;
 
@@ -509,6 +645,16 @@ class _EditCardDialogState extends State<_EditCardDialog> {
     super.initState();
     _pinCtrl = TextEditingController(text: widget.card.pin);
     _scopeCtrl = TextEditingController(text: widget.card.productScope ?? '');
+    _balanceCtrl = TextEditingController(
+      text: widget.card.balanceGrosze != null
+          ? '${widget.card.balanceGrosze! ~/ 100},${(widget.card.balanceGrosze! % 100).toString().padLeft(2, '0')}'
+          : '',
+    );
+    _expiryCtrl = TextEditingController(
+      text: widget.card.expiresAt != null
+          ? AppFormatters.date(widget.card.expiresAt)
+          : (widget.card.expiresAtRaw ?? ''),
+    );
     _notesCtrl = TextEditingController(text: widget.card.notes ?? '');
     _selectedGroup = widget.groupNames.contains(widget.card.customGroup)
         ? widget.card.customGroup
@@ -519,32 +665,41 @@ class _EditCardDialogState extends State<_EditCardDialog> {
   void dispose() {
     _pinCtrl.dispose();
     _scopeCtrl.dispose();
+    _balanceCtrl.dispose();
+    _expiryCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final isVoucher = widget.card.isVoucher;
+    final presets = isVoucher
+        ? widget.voucherPresets
+        : const ['7Days', 'Milka / Gaming', 'Uniwersalna'];
+
     return AlertDialog(
-      title: const Text('Edytuj kartę'),
+      title: Text(isVoucher ? 'Edytuj bon' : 'Edytuj kartę'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
-              controller: _pinCtrl,
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              decoration: const InputDecoration(
-                labelText: 'PIN (4 cyfry)',
-                counterText: '',
+            if (!isVoucher) ...[
+              TextField(
+                controller: _pinCtrl,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                decoration: const InputDecoration(
+                  labelText: 'PIN (4 cyfry)',
+                  counterText: '',
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
+              const SizedBox(height: 10),
+            ],
             TextField(
               controller: _scopeCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Etykieta / promocja',
+              decoration: InputDecoration(
+                labelText: isVoucher ? 'Promocja / nazwa bonu' : 'Etykieta / promocja',
               ),
             ),
             const SizedBox(height: 6),
@@ -552,7 +707,7 @@ class _EditCardDialogState extends State<_EditCardDialog> {
               spacing: 6,
               runSpacing: 4,
               children: [
-                for (final preset in const ['7Days', 'Milka / Gaming', 'Uniwersalna'])
+                for (final preset in presets)
                   ActionChip(
                     label: Text(preset, style: const TextStyle(fontSize: 11)),
                     visualDensity: VisualDensity.compact,
@@ -560,6 +715,34 @@ class _EditCardDialogState extends State<_EditCardDialog> {
                   ),
               ],
             ),
+            if (isVoucher) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _balanceCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Wartość bonu',
+                        suffixText: 'zł',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _expiryCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Ważny do',
+                        hintText: 'DD.MM.RRRR',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
             DropdownButtonFormField<String?>(
               initialValue: _selectedGroup,
@@ -594,11 +777,19 @@ class _EditCardDialogState extends State<_EditCardDialog> {
         ),
         FilledButton(
           onPressed: () {
+            final expiryText = _expiryCtrl.text.trim();
             Navigator.of(context).pop((
               pin: _pinCtrl.text.trim(),
               scope: _scopeCtrl.text.trim(),
               group: _selectedGroup,
               notes: _notesCtrl.text.trim(),
+              balanceGrosze: _balanceCtrl.text.trim().isNotEmpty
+                  ? ZabkaHtmlParser.parseAmountToGrosze(_balanceCtrl.text)
+                  : null,
+              expiresAt: expiryText.isNotEmpty
+                  ? ZabkaHtmlParser.parseFlexibleDate(expiryText)
+                  : null,
+              clearExpiresAt: isVoucher && expiryText.isEmpty,
             ));
           },
           child: const Text('Zapisz'),

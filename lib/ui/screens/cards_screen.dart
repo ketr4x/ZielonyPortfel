@@ -336,7 +336,7 @@ class _CardsScreenState extends State<CardsScreen> {
           },
         ),
         IconButton(
-          tooltip: 'Odśwież salda (kolejka WebView)',
+          tooltip: 'Odśwież salda',
           icon: Badge(
             isLabelVisible: refreshCount > 0,
             label: Text('$refreshCount'),
@@ -387,6 +387,8 @@ class _CardsScreenState extends State<CardsScreen> {
         final grouped = controller.groupedFilteredCards;
         final visibleCards = controller.filteredCards;
         final activeCount = controller.activeCards.length;
+        final activeVouchersCount = controller.activeVouchers.length;
+        final activeGiftCardsCount = controller.activeGiftCards.length;
         final refreshCount = controller.cardsNeedingRefresh.length;
         final depletedCount = controller.unarchivedDepletedCards.length;
         final expiringSoon = controller.expiringSoonActiveCards;
@@ -447,11 +449,14 @@ class _CardsScreenState extends State<CardsScreen> {
                           _BulkActionButton(
                             icon: Icons.sync,
                             label: 'Odśwież',
-                            enabled: selectedCards.isNotEmpty,
+                            enabled: selectedCards
+                                .any((c) => c.supportsBalanceRefresh),
                             onTap: () {
-                              final toRefresh =
-                                  List<GiftCard>.of(selectedCards);
+                              final toRefresh = selectedCards
+                                  .where((c) => c.supportsBalanceRefresh)
+                                  .toList();
                               _exitSelectionMode();
+                              if (toRefresh.isEmpty) return;
                               Navigator.of(context).push(
                                 MaterialPageRoute<void>(
                                   builder: (_) =>
@@ -566,7 +571,11 @@ class _CardsScreenState extends State<CardsScreen> {
                                               BorderRadius.circular(20),
                                         ),
                                         child: Text(
-                                          '$activeCount aktywnych',
+                                          activeVouchersCount > 0
+                                              ? (activeGiftCardsCount > 0
+                                                  ? '$activeGiftCardsCount ${_cardsNomWord(activeGiftCardsCount)} • $activeVouchersCount ${_vouchersWord(activeVouchersCount)}'
+                                                  : '$activeVouchersCount ${_vouchersWord(activeVouchersCount)}')
+                                              : '$activeCount aktywnych',
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontWeight: FontWeight.w700,
@@ -751,6 +760,9 @@ class _CardsScreenState extends State<CardsScreen> {
                               children: CardFilterMode.values.map((mode) {
                                 final selected = controller.filterMode == mode;
                                 final label = switch (mode) {
+                                  CardFilterMode.vouchers
+                                      when activeVouchersCount > 0 =>
+                                    '${mode.label} ($activeVouchersCount)',
                                   CardFilterMode.needsRefresh
                                       when refreshCount > 0 =>
                                     '${mode.label} ($refreshCount)',
@@ -1102,18 +1114,28 @@ class _CardsScreenState extends State<CardsScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.credit_card, color: Color(0xFF006837)),
-              title: const Text('Dodaj gotową kartę Żabka'),
-              subtitle: const Text('Numer karty + 4-cyfrowy PIN'),
+              title: const Text('Dodaj kartę Żabka'),
+              subtitle: const Text('Numer karty i 4-cyfrowy PIN'),
               onTap: () {
                 Navigator.pop(ctx);
                 showAddManualCardSheet(context, controller);
               },
             ),
             ListTile(
+              leading: const Icon(Icons.local_offer, color: Color(0xFF004B93)),
+              title: const Text('Dodaj bon rabatowy'),
+              subtitle: const Text('Kod bonu lub treść e-maila, bez PIN-u'),
+              onTap: () {
+                Navigator.pop(ctx);
+                showAddVoucherSheet(context, controller);
+              },
+            ),
+            const Divider(height: 1),
+            ListTile(
               leading:
                   const Icon(Icons.sports_esports, color: Color(0xFF00838F)),
-              title: const Text('Wklej kody Gamingcards (auto)'),
-              subtitle: const Text('gaming.zabka.pl/gamingcards/'),
+              title: const Text('Dodaj kody Gamingcards'),
+              subtitle: const Text('gaming.zabka.pl'),
               onTap: () {
                 Navigator.pop(ctx);
                 showBulkAddPromoCodesSheet(
@@ -1126,14 +1148,27 @@ class _CardsScreenState extends State<CardsScreen> {
             ListTile(
               leading:
                   const Icon(Icons.bakery_dining, color: Color(0xFF1565C0)),
-              title: const Text('Wklej kody 7Days (Gameticon)'),
-              subtitle: const Text('gameticon.com/mondelez/'),
+              title: const Text('Dodaj kody 7Days'),
+              subtitle: const Text('gameticon.com/mondelez'),
               onTap: () {
                 Navigator.pop(ctx);
                 showBulkAddPromoCodesSheet(
                   context,
                   controller,
                   initialCampaign: PromoCampaign.sevenDaysGameticon,
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.local_pizza, color: Color(0xFF004B93)),
+              title: const Text('Dodaj kody Pepsi Graj o Szamę'),
+              subtitle: const Text('Kody spod zawleczek (joy-pepsico.eu)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                showBulkAddPromoCodesSheet(
+                  context,
+                  controller,
+                  initialCampaign: PromoCampaign.pepsiGrajOSzame,
                 );
               },
             ),
@@ -1166,11 +1201,11 @@ class _CardsScreenState extends State<CardsScreen> {
           children: [
             const ListTile(
               title: Text(
-                'Odświeżanie sald (zabka.pl)',
+                'Odśwież salda',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
               subtitle: Text(
-                'Otworzy kolejkę w WebView. Aplikacja wpisuje numer i PIN, a Ty potwierdzasz Turnstile.',
+                'Aplikacja wpisuje numer i PIN na zabka.pl — wystarczy potwierdzić weryfikację.',
               ),
             ),
             ListTile(
@@ -1221,6 +1256,26 @@ class _CardsScreenState extends State<CardsScreen> {
     }
     return 'kart';
   }
+
+  static String _cardsNomWord(int count) {
+    if (count == 1) return 'karta';
+    final mod100 = count % 100;
+    final mod10 = count % 10;
+    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+      return 'karty';
+    }
+    return 'kart';
+  }
+
+  static String _vouchersWord(int count) {
+    if (count == 1) return 'bon';
+    final mod100 = count % 100;
+    final mod10 = count % 10;
+    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+      return 'bony';
+    }
+    return 'bonów';
+  }
 }
 
 class _ContextualEmptyState extends StatelessWidget {
@@ -1243,35 +1298,40 @@ class _ContextualEmptyState extends StatelessWidget {
         icon: Icons.search_off_rounded,
         iconColor: colors.mutedText,
         title: 'Brak wyników dla „$q”',
-        subtitle: 'Sprawdź pisownię albo zmień wybrany filtr kart powyżej.',
+        subtitle: 'Sprawdź pisownię lub zmień filtr.',
       );
     } else {
       spec = switch (filterMode) {
+        CardFilterMode.vouchers => (
+            icon: Icons.local_offer_outlined,
+            iconColor: colors.mutedText,
+            title: 'Brak aktywnych bonów',
+            subtitle:
+                'Dodaj bon przyciskiem „Dodaj” albo odbierz kody w zakładce „Kody”.',
+          ),
         CardFilterMode.needsRefresh => (
             icon: Icons.check_circle_outline_rounded,
             iconColor: colors.accentText,
             title: 'Wszystkie salda są aktualne',
-            subtitle: 'Żadna karta nie czeka na odświeżenie po kasie.',
+            subtitle: 'Żadna karta nie czeka na sprawdzenie.',
           ),
         CardFilterMode.depleted => (
             icon: Icons.inventory_2_outlined,
             iconColor: colors.accentText,
             title: 'Brak zużytych kart 0,00 zł',
-            subtitle: 'Wszystkie wyzerowane karty zostały już zarchiwizowane.',
+            subtitle: 'Wszystkie zużyte karty są już w archiwum.',
           ),
         CardFilterMode.archived => (
             icon: Icons.archive_outlined,
             iconColor: colors.mutedText,
             title: 'Archiwum jest puste',
-            subtitle:
-                'Zarchiwizowane karty trafią tutaj, zamiast znikać na stałe.',
+            subtitle: 'Tu trafiają zarchiwizowane karty i bony.',
           ),
         _ => (
             icon: Icons.credit_card_off_outlined,
             iconColor: colors.mutedText,
             title: 'Brak kart w tym widoku',
-            subtitle:
-                'Dodaj kartę ręcznie albo wklej kody promocyjne przyciskiem „Dodaj”.',
+            subtitle: 'Dodaj kartę lub bon przyciskiem „Dodaj”.',
           ),
       };
     }
@@ -1331,9 +1391,20 @@ class _ExpiringSoonBanner extends StatelessWidget {
     final colors = AppColors.of(context);
     final soonest = cards.first;
     final count = cards.length;
-    final noun = count == 1
-        ? '1 karta'
-        : (count >= 2 && count <= 4 ? '$count karty' : '$count kart');
+    final mod100 = count % 100;
+    final mod10 = count % 10;
+    final allVouchers = cards.every((c) => c.isVoucher);
+    final noun = allVouchers
+        ? (count == 1
+            ? '1 bon'
+            : (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)
+                ? '$count bony'
+                : '$count bonów'))
+        : (count == 1
+            ? '1 karta'
+            : (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)
+                ? '$count karty'
+                : '$count kart'));
 
     return Card(
       color: colors.warningSurface,
@@ -1484,6 +1555,7 @@ class _GroupHeader extends StatelessWidget {
         ? ZabkaCardProfiles.colorFor(
             cards.first.profileId,
             cards.first.productScope,
+            isVoucher: cards.first.isVoucher,
           )
         : colors.accentText;
     final dotColor = colors.isDark
@@ -1595,8 +1667,16 @@ class _GiftCardTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final accent = ZabkaCardProfiles.colorFor(card.profileId, card.productScope);
-    final icon = ZabkaCardProfiles.iconFor(card.profileId, card.productScope);
+    final accent = ZabkaCardProfiles.colorFor(
+      card.profileId,
+      card.productScope,
+      isVoucher: card.isVoucher,
+    );
+    final icon = ZabkaCardProfiles.iconFor(
+      card.profileId,
+      card.productScope,
+      isVoucher: card.isVoucher,
+    );
     final displayAccent = colors.isDark
         ? Color.lerp(accent, Colors.white, 0.35)!
         : accent;
@@ -1697,9 +1777,16 @@ class _GiftCardTile extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  '${_maskedCardNumber()}  •  PIN ${card.pin}',
+                                  card.isVoucher
+                                      ? 'Kod: ${card.formattedCardNumber}'
+                                      : '${_maskedCardNumber()}  •  PIN ${card.pin}',
                                   style: TextStyle(
                                     fontSize: 12,
+                                    fontFamily:
+                                        card.isVoucher ? 'monospace' : null,
+                                    fontWeight: card.isVoucher
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
                                     color: colors.mutedText,
                                     fontFeatures: const [
                                       FontFeature.tabularFigures(),
@@ -1712,6 +1799,14 @@ class _GiftCardTile extends StatelessWidget {
                                   spacing: 5,
                                   runSpacing: 3,
                                   children: [
+                                    if (card.isVoucher)
+                                      _MicroBadge(
+                                        label: 'BON • Jednorazowy',
+                                        textColor: displayAccent,
+                                        bgColor: displayAccent.withValues(
+                                          alpha: 0.14,
+                                        ),
+                                      ),
                                     if (card.balanceIsEstimated)
                                       _MicroBadge(
                                         label: 'Szacowane',

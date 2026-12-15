@@ -355,7 +355,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Liczba zakupów pod rząd (max 2 karty / transakcja)',
+                  'Liczba zakupów (maks. 2 karty na paragon)',
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
@@ -483,7 +483,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
                   label: Text(
                     _selectedProduct != null
                         ? 'Produkt: ${_selectedProduct!.name}'
-                        : 'Wybierz produkt z regulaminu (Steam, Allegro...)',
+                        : 'Wybierz produkt (Steam, Pizza...)',
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -512,7 +512,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '${result.eligibleCount} kart • ${AppFormatters.grosze(result.totalAvailableGrosze)}',
+                        '${result.eligibleCount} ${_cardsNoun(result.eligibleCount)} • ${AppFormatters.grosze(result.totalAvailableGrosze)}',
                         textAlign: TextAlign.right,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -568,10 +568,8 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
                           ),
                         ),
                       for (final type in activeTypes)
-                        if (type !=
-                                PromoCatalogId
-                                    .milkaNussbeisserGaming.shortLabel &&
-                            type != PromoCatalogId.sevenDaysGaming.shortLabel)
+                        if (!PromoCatalogId.values
+                            .any((cat) => cat.shortLabel == type))
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: ChoiceChip(
@@ -623,7 +621,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     title: const Text(
-                      'Uwzględnij także zwykłe karty uniwersalne',
+                      'Uwzględnij karty uniwersalne',
                       style: TextStyle(fontSize: 12.5),
                     ),
                     value: _includeUniversal,
@@ -633,7 +631,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
                 if (result.unknownBalanceCount > 0) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'Uwaga: ${result.unknownBalanceCount} kart bez sprawdzonego salda (pominięte w obliczeniach).',
+                    'Pominięto ${result.unknownBalanceCount} ${_cardsNoun(result.unknownBalanceCount)} bez sprawdzonego salda.',
                     style: TextStyle(fontSize: 11, color: colors.warningText),
                   ),
                 ],
@@ -669,8 +667,8 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
                 const SizedBox(height: 10),
                 Text(
                   txSlots == 1
-                      ? 'Wpisz kwotę zakupu, aby dobrać najlepsze 1–2 karty i dobić kupony do 0,00 zł.'
-                      : 'Wpisz kwoty dla kolejnych zakupów, aby optymalnie rozłożyć karty (również z ponownym użyciem reszty).',
+                      ? 'Wpisz kwotę zakupu, aby dobrać najlepsze karty.'
+                      : 'Wpisz kwoty kolejnych zakupów, aby rozłożyć karty między paragony.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: colors.mutedText),
                 ),
@@ -687,7 +685,7 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
           child: Padding(
             padding: EdgeInsets.all(18),
             child: Text(
-              'Brak pasujących kart ze znanym dodatnim saldem w tej kategorii. Odśwież salda swoich kart lub zmień kategorię.',
+              'Brak kart ze znanym saldem w tej kategorii. Odśwież salda lub zmień filtr.',
               textAlign: TextAlign.center,
             ),
           ),
@@ -698,8 +696,8 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
     return [
       Text(
         validTargets.length == 1
-            ? 'Najlepsze kombinacje (max 2 karty)'
-            : 'Najlepsze plany na ${validTargets.length} ${_txNoun(validTargets.length)} '
+            ? 'Proponowane układy'
+            : 'Plany na ${validTargets.length} ${_txNoun(validTargets.length)} '
                 '(${AppFormatters.grosze(totalTargetGrosze)})',
         style: Theme.of(context)
             .textTheme
@@ -729,6 +727,16 @@ class _PaymentPlannerScreenState extends State<PaymentPlannerScreen> {
     if (count == 1) return 'zakup';
     if (count >= 2 && count <= 4) return 'zakupy';
     return 'zakupów';
+  }
+
+  static String _cardsNoun(int count) {
+    if (count == 1) return 'karta';
+    final mod100 = count % 100;
+    final mod10 = count % 10;
+    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+      return 'karty';
+    }
+    return 'kart';
   }
 }
 
@@ -841,6 +849,38 @@ class _MultiPlanCard extends StatelessWidget {
               if (txIdx < plan.transactions.length - 1)
                 const SizedBox(height: 10),
             ],
+            if (plan.totalForfeitedGrosze > 0) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: colors.warningSurface,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline,
+                      size: 18,
+                      color: colors.warningText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Z bonu przepadnie ${AppFormatters.grosze(plan.totalForfeitedGrosze)} (bon jednorazowy, bez reszty).',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                          color: colors.warningText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (plan.totalCashToPayGrosze > 0) ...[
               const SizedBox(height: 10),
               Container(
@@ -899,11 +939,11 @@ class _MultiPlanCard extends StatelessWidget {
     if (plan.transactions.length > 1) {
       final n = plan.transactions.length;
       final txLabel = n >= 2 && n <= 4 ? '$n zakupy' : '$n zakupów';
-      return 'Otwórz cały plan w Trybie Kasy ($txLabel, ${plan.totalStepsCount} skan.)';
+      return 'Otwórz plan w Kasie ($txLabel)';
     }
     return plan.totalStepsCount == 2
-        ? 'Otwórz obie karty w Trybie Kasy (w kolejności)'
-        : 'Otwórz tę kartę w Trybie Kasy';
+        ? 'Otwórz obie karty w Kasie'
+        : 'Otwórz w Kasie';
   }
 }
 
@@ -999,9 +1039,9 @@ class _StepRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final last4 = step.card.cardNumber.length >= 4
-        ? step.card.cardNumber.substring(step.card.cardNumber.length - 4)
-        : step.card.cardNumber;
+    final codeLabel = step.card.isVoucher
+        ? 'Bon ${step.card.formattedCardNumber}'
+        : '•••• ${step.card.cardNumber.length >= 4 ? step.card.cardNumber.substring(step.card.cardNumber.length - 4) : step.card.cardNumber}';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
@@ -1033,7 +1073,7 @@ class _StepRow extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '${step.card.displayType} • •••• $last4',
+                      '${step.card.displayType} • $codeLabel',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
@@ -1075,20 +1115,25 @@ class _StepRow extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: step.willZeroOut
-                  ? colors.successSurface
-                  : colors.border.withValues(alpha: 0.5),
+              color: step.forfeitedGrosze > 0
+                  ? colors.warningSurface
+                  : (step.willZeroOut
+                      ? colors.successSurface
+                      : colors.border.withValues(alpha: 0.5)),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              step.willZeroOut
-                  ? '→ 0,00 zł'
-                  : 'zost. ${AppFormatters.grosze(step.remainingAfterGrosze)}',
+              step.forfeitedGrosze > 0
+                  ? 'przepada ${AppFormatters.grosze(step.forfeitedGrosze)}'
+                  : (step.willZeroOut
+                      ? '→ 0,00 zł'
+                      : 'zost. ${AppFormatters.grosze(step.remainingAfterGrosze)}'),
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w800,
-                color:
-                    step.willZeroOut ? colors.successText : scheme.onSurface,
+                color: step.forfeitedGrosze > 0
+                    ? colors.warningText
+                    : (step.willZeroOut ? colors.successText : scheme.onSurface),
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
