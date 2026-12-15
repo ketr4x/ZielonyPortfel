@@ -97,9 +97,13 @@ class VoucherTextParser {
       );
     }
 
-    // Fallback: treat input as a plain list of voucher codes (one per line / comma / semicolon).
+    // Fallback: treat input as a plain list of voucher codes (newline / comma / semicolon / space).
+    // When structured email metadata was detected without an explicit prefix, keep line/comma
+    // splitting and skip multi-word tokens so prose words aren't mistaken for voucher codes.
     final plainCodes = <String>[];
-    for (final token in trimmed.split(RegExp(r'[\r\n,;]+'))) {
+    final separator =
+        looksStructured ? RegExp(r'[\r\n,;]+') : RegExp(r'[\s,;]+');
+    for (final token in trimmed.split(separator)) {
       final cleaned = token.trim();
       if (cleaned.isEmpty) continue;
       // Skip obvious prose lines if the user pasted a message without a known prefix.

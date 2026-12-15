@@ -292,7 +292,8 @@ class _AddVoucherSheetState extends State<_AddVoucherSheet> {
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: 'Kod bonu lub treść e-maila *',
-                hintText: 'np. 640IIC57',
+                hintText: 'np. 640IIC57, AB12CD34',
+                helperText: 'Wiele kodów: nowa linia, przecinek lub spacja',
                 alignLabelWithHint: true,
                 suffixIcon: IconButton(
                   tooltip: 'Wklej ze schowka',

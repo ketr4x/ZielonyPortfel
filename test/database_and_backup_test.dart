@@ -353,5 +353,72 @@ void main() {
         ctrl.dispose();
       },
     );
+
+    test(
+      'addPromoCodesBulk parses codes separated by commas, spaces, tabs, semicolons and newlines',
+      () async {
+        expect(
+          WalletController.parsePromoCodes(
+            'CODE000001, CODE000002  CODE000003\nCODE000004;CODE000005\tCODE000001 , ',
+          ),
+          [
+            'CODE000001',
+            'CODE000002',
+            'CODE000003',
+            'CODE000004',
+            'CODE000005',
+          ],
+        );
+
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final settings = SettingsService(prefs);
+        final repo = InMemoryWalletRepository();
+        final backup = BackupService(db: repo, settings: settings);
+        final ctrl = WalletController(
+          db: repo,
+          settings: settings,
+          backupService: backup,
+        );
+        await ctrl.initialize();
+
+        final spaceRes = await ctrl.addPromoCodesBulk(
+          campaign: PromoCampaign.gamingZabka,
+          rawText: 'SPACE00001 SPACE00002   SPACE00003',
+        );
+        expect(spaceRes.added, 3);
+
+        final commaRes = await ctrl.addPromoCodesBulk(
+          campaign: PromoCampaign.gamingZabka,
+          rawText: 'COMMA00001,COMMA00002, COMMA00003',
+        );
+        expect(commaRes.added, 3);
+
+        final mixedRes = await ctrl.addPromoCodesBulk(
+          campaign: PromoCampaign.pepsiGrajOSzame,
+          rawText: 'MIX1, MIX2 MIX3\nMIX4;MIX2',
+        );
+        expect(mixedRes.added, 4);
+
+        final allCodes = ctrl.promoCodes.map((p) => p.code).toSet();
+        expect(
+          allCodes,
+          containsAll([
+            'SPACE00001',
+            'SPACE00002',
+            'SPACE00003',
+            'COMMA00001',
+            'COMMA00002',
+            'COMMA00003',
+            'MIX1',
+            'MIX2',
+            'MIX3',
+            'MIX4',
+          ]),
+        );
+
+        ctrl.dispose();
+      },
+    );
   });
 }

@@ -249,12 +249,8 @@ class _BulkAddPromoCodesSheetState extends State<_BulkAddPromoCodesSheet> {
     super.dispose();
   }
 
-  int get _detectedCount => _codesCtrl.text
-      .split(RegExp(r'[\r\n,;]+'))
-      .map((e) => e.trim())
-      .where((e) => e.isNotEmpty)
-      .toSet()
-      .length;
+  int get _detectedCount =>
+      WalletController.parsePromoCodes(_codesCtrl.text).length;
 
   Future<void> _submit() async {
     if (_detectedCount == 0) return;
@@ -354,13 +350,17 @@ class _BulkAddPromoCodesSheetState extends State<_BulkAddPromoCodesSheet> {
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: _campaign == PromoCampaign.pepsiGrajOSzame
-                    ? 'Wklej kody spod zawleczek (każdy w nowej linii)'
-                    : 'Wklej kody (każdy w nowej linii)',
+                    ? 'Wklej kody spod zawleczek'
+                    : 'Wklej kody',
+                helperText: 'Oddziel nową linią, przecinkiem lub spacją',
                 hintText: switch (_campaign) {
-                  PromoCampaign.gamingZabka => 'ABC1234567\nDEF8901234',
-                  PromoCampaign.sevenDaysGameticon => 'KOD7DAYS01\nKOD7DAYS02',
-                  PromoCampaign.pepsiGrajOSzame => 'PEPSI001\nPEPSI002',
-                  PromoCampaign.other => 'KOD001\nKOD002',
+                  PromoCampaign.gamingZabka =>
+                    'ABC1234567, DEF8901234\nGHI5678901 JKL2345678',
+                  PromoCampaign.sevenDaysGameticon =>
+                    'KOD7DAYS01, KOD7DAYS02\nKOD7DAYS03 KOD7DAYS04',
+                  PromoCampaign.pepsiGrajOSzame =>
+                    'PEPSI001, PEPSI002\nPEPSI003 PEPSI004',
+                  PromoCampaign.other => 'KOD001, KOD002\nKOD003 KOD004',
                 },
                 alignLabelWithHint: true,
               ),

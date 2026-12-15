@@ -51,6 +51,26 @@ Joy by PepsiCo
       expect(parsed.codes, ['640IIC57', 'AB12CD34']);
     });
 
+    test(
+      'parses plain voucher codes separated by spaces, commas, semicolons and newlines',
+      () {
+        final spaceParsed = VoucherTextParser.parse(
+          '640iic57 ab12cd34   999zzk11',
+        );
+        expect(spaceParsed.looksLikeStructuredMessage, isFalse);
+        expect(spaceParsed.codes, ['640IIC57', 'AB12CD34', '999ZZK11']);
+
+        final mixedParsed = VoucherTextParser.parse(
+          '640iic57, ab12cd34 999zzk11\nx9y8-z7w6;640IIC57',
+        );
+        expect(mixedParsed.looksLikeStructuredMessage, isFalse);
+        expect(
+          mixedParsed.codes,
+          ['640IIC57', 'AB12CD34', '999ZZK11', 'X9Y8Z7W6'],
+        );
+      },
+    );
+
     test('extracts metadata from generic future voucher email', () {
       const sample = '''
 Gratulacje! Twój bon Żabka o wartości 20 zł.
@@ -415,6 +435,29 @@ Ważny do 31.12.2027
         await tester.pumpAndSettle();
 
         expect(find.text('Promocja aktywna'), findsOneWidget);
+
+        // 5. Bulk promo code sheet counts and imports comma- and space-separated codes.
+        await tester.tap(find.text('Wklej kody'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Oddziel nową linią, przecinkiem lub spacją'),
+          findsOneWidget,
+        );
+        await tester.enterText(
+          find.byType(TextField).first,
+          'AAA1111111, BBB2222222 CCC3333333\nDDD4444444',
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Dodaj do kolejki (4)'), findsOneWidget);
+        await tester.tap(find.text('Dodaj do kolejki (4)'));
+        await tester.pumpAndSettle();
+
+        expect(
+          controller.promoCodes.map((p) => p.code),
+          containsAll(['AAA1111111', 'BBB2222222', 'CCC3333333', 'DDD4444444']),
+        );
 
         controller.dispose();
       },

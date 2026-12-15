@@ -1019,16 +1019,26 @@ class WalletController extends ChangeNotifier {
 
   // -------------------- PROMO CODES & BULK IMPORT --------------------
 
+  /// Parses raw pasted promo codes separated by newlines, spaces, tabs, commas,
+  /// or semicolons, returning deduplicated non-empty codes in original order.
+  static List<String> parsePromoCodes(String rawText) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final token in rawText.split(RegExp(r'[\s,;]+'))) {
+      final cleaned = token.trim();
+      if (cleaned.isNotEmpty && seen.add(cleaned)) {
+        result.add(cleaned);
+      }
+    }
+    return result;
+  }
+
   Future<BatchPromoImportResult> addPromoCodesBulk({
     required PromoCampaign campaign,
     required String rawText,
     String? customAccessPin,
   }) async {
-    final lines = rawText
-        .split(RegExp(r'[\r\n,;]+'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
+    final lines = parsePromoCodes(rawText);
     if (lines.isEmpty) {
       return const BatchPromoImportResult(
         added: 0,
