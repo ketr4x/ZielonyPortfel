@@ -1,5 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zabka_wallet/data/promo_product_catalog.dart';
+import 'package:zabka_wallet/models/card_profile.dart';
 import 'package:zabka_wallet/models/gift_card.dart';
 import 'package:zabka_wallet/services/card_optimizer.dart';
 
@@ -234,23 +236,100 @@ void main() {
   });
 
   group('PromoProductCatalog', () {
-    test('contains exact products from both PDFs and distinguishes Steam vs Allegro', () {
-      expect(PromoProductCatalog.milkaNussbeisserProducts.length, greaterThan(140));
+    test('contains exact products from all promo PDFs and distinguishes Steam vs Allegro vs Mikołaj', () {
+      expect(PromoProductCatalog.milkaNussbeisserProducts.length, 157);
+      expect(PromoProductCatalog.mondelezMikolajProducts.length, 153);
       expect(PromoProductCatalog.sevenDaysProducts.length, greaterThan(70));
 
+      // Steam Wallet is allowed ONLY on Milka / Gaming (30 zł), NOT on Mikołaj / Mondelez (20 zł).
       final steamMatches = PromoProductCatalog.searchAll('Steam Wallet 40');
       expect(steamMatches.length, 1);
       expect(
         steamMatches.first.catalog,
         PromoCatalogId.milkaNussbeisserGaming,
       );
+      expect(
+        PromoProductCatalog.mondelezMikolajProducts
+            .any((p) => p.name.toLowerCase().contains('steam')),
+        isFalse,
+      );
 
       final allegroMatches = PromoProductCatalog.searchAll('Allegro 50 PLN');
       expect(allegroMatches.length, 1);
       expect(allegroMatches.first.catalog, PromoCatalogId.sevenDaysGaming);
 
+      // PlayStation Store 50 PLN is allowed in Milka Gaming, 7Days Gaming, and Mikołaj / Mondelez.
       final psMatches = PromoProductCatalog.searchAll('PlayStation Store 50 PLN');
-      expect(psMatches.length, 2);
+      expect(psMatches.length, 3);
+      expect(
+        psMatches.map((m) => m.catalog).toSet(),
+        {
+          PromoCatalogId.milkaNussbeisserGaming,
+          PromoCatalogId.sevenDaysGaming,
+          PromoCatalogId.mondelezMikolaj,
+        },
+      );
+
+      // Mondelez sweets appear in both Milka Gaming and Mikołaj / Mondelez.
+      final milkaMatches =
+          PromoProductCatalog.searchAll('CZEKOLADA MILKA ALPINE MILK 90G');
+      expect(
+        milkaMatches.map((m) => m.catalog).toSet(),
+        {
+          PromoCatalogId.milkaNussbeisserGaming,
+          PromoCatalogId.mondelezMikolaj,
+        },
+      );
+    });
+
+    test('resolves Mikołaj / Mondelez cards reliably even if zabka.pl assigns Milka profileId', () {
+      final mikolajCard = makeCard(
+        id: 10,
+        balanceGrosze: 2000,
+        productScope: 'Mikołaj / Mondelez',
+        profileId: PromoProductCatalog.milkaProfileUuid,
+        expiresAt: DateTime(2027, 1, 30),
+      );
+      final milkaGamingCard = makeCard(
+        id: 11,
+        balanceGrosze: 3000,
+        productScope: 'Gamingcards',
+        profileId: PromoProductCatalog.milkaProfileUuid,
+      );
+
+      expect(mikolajCard.promoCatalog, PromoCatalogId.mondelezMikolaj);
+      expect(mikolajCard.displayType, 'Mikołaj / Mondelez (20 zł)');
+      expect(
+        ZabkaCardProfiles.colorFor(
+          mikolajCard.profileId,
+          mikolajCard.productScope,
+        ),
+        const Color(0xFFB71C1C),
+      );
+      expect(
+        ZabkaCardProfiles.iconFor(
+          mikolajCard.profileId,
+          mikolajCard.productScope,
+        ),
+        Icons.redeem,
+      );
+
+      // Optimizer excludes Mikołaj card when buying Steam (only milkaNussbeisserGaming),
+      // and includes it when buying PlayStation Store / Mondelez sweets.
+      final steamEligible = CardPaymentOptimizer.filterEligibleCards(
+        allCards: [mikolajCard, milkaGamingCard],
+        allowedCatalogs: {PromoCatalogId.milkaNussbeisserGaming},
+      );
+      expect(steamEligible.map((c) => c.id), [11]);
+
+      final psEligible = CardPaymentOptimizer.filterEligibleCards(
+        allCards: [mikolajCard, milkaGamingCard],
+        allowedCatalogs: {
+          PromoCatalogId.milkaNussbeisserGaming,
+          PromoCatalogId.mondelezMikolaj,
+        },
+      );
+      expect(psEligible.map((c) => c.id), [10, 11]);
     });
   });
 }

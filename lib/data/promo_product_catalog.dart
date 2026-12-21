@@ -23,6 +23,19 @@ enum PromoCatalogId {
     isVoucherCatalog: false,
     defaultNominalGrosze: 2000,
   ),
+  mondelezMikolaj(
+    id: 'mondelez_mikolaj',
+    title: 'I Ty możesz zostać Świętym Mikołajem!',
+    shortLabel: 'Mikołaj / Mondelez (20 zł)',
+    nominalText: '20 zł',
+    sourceHint: 'gameticon.com/mikolaj (Żappka)',
+    summarySubtitle:
+        'Słodycze Milka, Nussbeisser, Oreo, Prince Polo, Delicje, Halls + PS Store, Xbox, Nintendo, Roblox, Epic, Google Play, LoL (bez Steam)',
+    isVoucherCatalog: false,
+    defaultNominalGrosze: 2000,
+    defaultExpiryRaw: '30.01.2027',
+    termsUrl: 'https://gameticon.com/mikolaj/',
+  ),
   pepsiGrajOSzame(
     id: 'pepsi_graj_o_szame',
     title: 'Pepsi Graj o Szamę',
@@ -63,6 +76,9 @@ enum PromoCatalogId {
 
   static List<PromoCatalogId> get voucherCatalogs =>
       values.where((c) => c.isVoucherCatalog).toList(growable: false);
+
+  static List<PromoCatalogId> get giftCardCatalogs =>
+      values.where((c) => !c.isVoucherCatalog).toList(growable: false);
 }
 
 class PromoProductItem {
@@ -112,6 +128,16 @@ class PromoProductCatalog {
       return PromoCatalogId.pepsiGrajOSzame;
     }
 
+    if (scope.contains('mikołaj') ||
+        scope.contains('mikolaj') ||
+        scope.contains('mondelez') ||
+        scope.contains('świątecz') ||
+        scope.contains('swiatecz') ||
+        notes.contains('mikołaj') ||
+        notes.contains('mikolaj')) {
+      return PromoCatalogId.mondelezMikolaj;
+    }
+
     if (scope.contains('7days') ||
         scope.contains('7 days') ||
         scope.contains('gameticon') ||
@@ -154,6 +180,7 @@ class PromoProductCatalog {
     return switch (catalog) {
       PromoCatalogId.milkaNussbeisserGaming => milkaNussbeisserProducts,
       PromoCatalogId.sevenDaysGaming => sevenDaysProducts,
+      PromoCatalogId.mondelezMikolaj => mondelezMikolajProducts,
       PromoCatalogId.pepsiGrajOSzame => pepsiGrajOSzameProducts,
     };
   }
@@ -178,8 +205,9 @@ class PromoProductCatalog {
     return results;
   }
 
-  /// Full list from § 3 ust. 3 of "Regulamin akcji promocyjnej Milka, Nussbeisser czas na Gaming!"
-  static const List<PromoProductItem> milkaNussbeisserProducts = [
+  /// Shared 121 Mondelez sweets eligible in both "Milka, Nussbeisser czas na Gaming!"
+  /// and "I Ty możesz zostać Świętym Mikołajem!" (Załącznik nr 3, poz. 1–121).
+  static const List<PromoProductItem> _mondelezSweetsProducts = [
     // --- Słodycze Mondelez ---
     PromoProductItem(name: 'DROPSY HALLS HONEY LEMON 33,5G', indexCode: '10000714', category: 'Słodycze'),
     PromoProductItem(name: 'CZEKOLADA NUSSBEISSER 100G', indexCode: '10000974', category: 'Słodycze'),
@@ -302,7 +330,19 @@ class PromoProductCatalog {
     PromoProductItem(name: 'BATON MILKA MMMAX PEANUT CARAMEL 46G', indexCode: '12029563', category: 'Słodycze'),
     PromoProductItem(name: 'BATON MILKA MMMAX BISCOFF&CARAMEL 45G', indexCode: '12029635', category: 'Słodycze'),
     PromoProductItem(name: 'CIASTKO OREO SPOOKY 154G', indexCode: '12029917', category: 'Słodycze'),
+  ];
 
+  /// Steam Wallet cards eligible in "Milka, Nussbeisser czas na Gaming!" (NOT in Mikołaj / Mondelez).
+  static const List<PromoProductItem> _steamWalletProducts = [
+    PromoProductItem(name: 'Steam Wallet 25 PLN', indexCode: '80210772', category: 'Gaming', nominalGrosze: 2500),
+    PromoProductItem(name: 'Steam Wallet 40 PLN', indexCode: '80210773', category: 'Gaming', nominalGrosze: 4000),
+    PromoProductItem(name: 'Steam Wallet 70 PLN', indexCode: '80210774', category: 'Gaming', nominalGrosze: 7000),
+    PromoProductItem(name: 'Steam Wallet 110 PLN', indexCode: '80218596', category: 'Gaming', nominalGrosze: 11000),
+  ];
+
+  /// Shared 32 gaming gift cards & codes eligible in both "Milka, Nussbeisser czas na Gaming!"
+  /// and "I Ty możesz zostać Świętym Mikołajem!" (Załącznik nr 3, poz. 122–153, without Steam).
+  static const List<PromoProductItem> _mondelezCommonGamingProducts = [
     // --- Karty podarunkowe Gaming ---
     PromoProductItem(name: 'NINTENDO 70 PLN', indexCode: '80222542', category: 'Gaming', nominalGrosze: 7000),
     PromoProductItem(name: 'NINTENDO 120 PLN', indexCode: '80222335', category: 'Gaming', nominalGrosze: 12000),
@@ -314,10 +354,6 @@ class PromoProductCatalog {
     PromoProductItem(name: 'ROBLOX 200 PLN', indexCode: '80228753', category: 'Gaming', nominalGrosze: 20000),
     PromoProductItem(name: 'ROBLOX 350 PLN', indexCode: '80228754', category: 'Gaming', nominalGrosze: 35000),
     PromoProductItem(name: 'ROBLOX 500 PLN', indexCode: '80229286', category: 'Gaming', nominalGrosze: 50000),
-    PromoProductItem(name: 'Steam Wallet 25 PLN', indexCode: '80210772', category: 'Gaming', nominalGrosze: 2500),
-    PromoProductItem(name: 'Steam Wallet 40 PLN', indexCode: '80210773', category: 'Gaming', nominalGrosze: 4000),
-    PromoProductItem(name: 'Steam Wallet 70 PLN', indexCode: '80210774', category: 'Gaming', nominalGrosze: 7000),
-    PromoProductItem(name: 'Steam Wallet 110 PLN', indexCode: '80218596', category: 'Gaming', nominalGrosze: 11000),
     PromoProductItem(name: 'PlayStation Plus PL 37 PLN', indexCode: '80213976', category: 'Gaming', nominalGrosze: 3700),
     PromoProductItem(name: 'PlayStation Store 50 PLN', indexCode: '80202697', category: 'Gaming', nominalGrosze: 5000),
     PromoProductItem(name: 'PlayStation Store 100 PLN', indexCode: '80202698', category: 'Gaming', nominalGrosze: 10000),
@@ -340,6 +376,19 @@ class PromoProductCatalog {
     PromoProductItem(name: 'Epic Gift Card 50 - 600 PLN', indexCode: '80226547', category: 'Gaming'),
     PromoProductItem(name: 'League of Legends 40 PLN', indexCode: '80227889', category: 'Gaming', nominalGrosze: 4000),
     PromoProductItem(name: 'League of Legends 80 PLN', indexCode: '80227468', category: 'Gaming', nominalGrosze: 8000),
+  ];
+
+  /// Full list from § 3 ust. 3 of "Regulamin akcji promocyjnej Milka, Nussbeisser czas na Gaming!" (157 items).
+  static const List<PromoProductItem> milkaNussbeisserProducts = [
+    ..._mondelezSweetsProducts,
+    ..._steamWalletProducts,
+    ..._mondelezCommonGamingProducts,
+  ];
+
+  /// Full list from Załącznik nr 3 of "Regulamin akcji promocyjnej I Ty możesz zostać Świętym Mikołajem!" (153 items).
+  static const List<PromoProductItem> mondelezMikolajProducts = [
+    ..._mondelezSweetsProducts,
+    ..._mondelezCommonGamingProducts,
   ];
 
   /// Full list from § 3 ust. 3 of "Regulamin akcji promocyjnej 7days czas na Gaming!"

@@ -8,6 +8,7 @@ import 'package:zabka_wallet/services/backup_service.dart';
 import 'package:zabka_wallet/services/card_optimizer.dart';
 import 'package:zabka_wallet/services/settings_service.dart';
 import 'package:zabka_wallet/state/wallet_controller.dart';
+import 'package:zabka_wallet/ui/screens/card_detail_screen.dart';
 import 'package:zabka_wallet/ui/screens/checkout_screen.dart';
 import 'package:zabka_wallet/ui/screens/payment_planner_screen.dart';
 
@@ -364,6 +365,81 @@ void main() {
     final rect18 = tester.getRect(pill18);
     expect(rect18.left, greaterThanOrEqualTo(0));
     expect(rect18.right, lessThanOrEqualTo(360));
+
+    controller.dispose();
+  });
+
+  testWidgets('Dodaj kartę Mikołaj / Mondelez prefills 20 zł & 30.01.2027 and links 153-product catalog',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 2200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    await tester.pumpWidget(ZabkaWalletApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Open "+ Dodaj" menu -> "Dodaj kartę Żabka" -> select Mikołaj / Mondelez preset chip.
+    await tester.tap(find.text('Dodaj'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dodaj kartę Mikołaj / Mondelez'), findsNothing);
+
+    await tester.tap(find.text('Dodaj kartę Żabka'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Mikołaj / Mondelez (20 zł)'));
+    await tester.pumpAndSettle();
+
+    // Verify prefilled balance (20,00), expiry (30.01.2027), and scope.
+    expect(find.text('20,00'), findsOneWidget);
+    expect(find.text('30.01.2027'), findsOneWidget);
+    expect(find.text('Mikołaj / Mondelez'), findsOneWidget);
+
+    // Enter card number + 4-digit PIN and save.
+    final formFields = find.byType(TextFormField);
+    await tester.enterText(formFields.at(0), '6012999900001234');
+    await tester.enterText(formFields.at(1), '4321');
+    await tester.tap(find.text('Zapisz kartę'));
+    await tester.pumpAndSettle();
+
+    expect(controller.cards.length, 1);
+    final saved = controller.cards.first;
+    expect(saved.cardNumber, '6012999900001234');
+    expect(saved.pin, '4321');
+    expect(saved.balanceGrosze, 2000);
+    expect(saved.expiresAt, DateTime(2027, 1, 30));
+    expect(saved.promoCatalog, PromoCatalogId.mondelezMikolaj);
+    expect(saved.needsRefresh, isFalse);
+
+    // CardDetailScreen shows 153 eligible products + Regulamin akcji button.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CardDetailScreen(
+          controller: controller,
+          cardId: saved.id!,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Mikołaj / Mondelez (20 zł)'), findsAtLeastNWidgets(1));
+    expect(find.text('Dozwolone produkty (153)'), findsOneWidget);
+    expect(find.text('30.01.2027'), findsOneWidget);
+    expect(find.text('Regulamin akcji'), findsOneWidget);
 
     controller.dispose();
   });

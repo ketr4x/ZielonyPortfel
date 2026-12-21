@@ -454,10 +454,13 @@ class CardDetailScreen extends StatelessWidget {
                           _InfoRow(entry.label, entry.value),
                       ],
                       if (card.walletGoogleUrl != null ||
-                          card.walletShareUrl != null) ...[
+                          card.walletShareUrl != null ||
+                          (!card.isVoucher &&
+                              card.promoCatalog?.termsUrl != null)) ...[
                         const Divider(height: 20),
                         Wrap(
                           spacing: 8,
+                          runSpacing: 8,
                           children: [
                             if (card.walletGoogleUrl != null &&
                                 card.walletGoogleUrl!.isNotEmpty)
@@ -473,6 +476,14 @@ class CardDetailScreen extends StatelessWidget {
                                 onPressed: () => _openUrl(card.walletShareUrl!),
                                 icon: const Icon(Icons.open_in_new),
                                 label: const Text('Link karty'),
+                              ),
+                            if (!card.isVoucher &&
+                                card.promoCatalog?.termsUrl != null)
+                              OutlinedButton.icon(
+                                onPressed: () =>
+                                    _openUrl(card.promoCatalog!.termsUrl!),
+                                icon: const Icon(Icons.gavel_outlined),
+                                label: const Text('Regulamin akcji'),
                               ),
                           ],
                         ),
@@ -676,7 +687,7 @@ class _EditCardDialogState extends State<_EditCardDialog> {
     final isVoucher = widget.card.isVoucher;
     final presets = isVoucher
         ? widget.voucherPresets
-        : const ['7Days', 'Milka / Gaming', 'Uniwersalna'];
+        : const ['Mikołaj / Mondelez', '7Days', 'Milka / Gaming', 'Uniwersalna'];
 
     return AlertDialog(
       title: Text(isVoucher ? 'Edytuj bon' : 'Edytuj kartę'),

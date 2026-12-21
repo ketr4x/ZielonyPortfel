@@ -92,14 +92,23 @@ class ZabkaCardProfiles {
     return 'Inna / nieznana';
   }
 
+  static bool _isMikolajScope(String scope) {
+    return scope.contains('mikołaj') ||
+        scope.contains('mikolaj') ||
+        scope.contains('mondelez') ||
+        scope.contains('świątecz') ||
+        scope.contains('swiatecz');
+  }
+
   static Color colorFor(
     String? profileId,
     String? fallbackScope, {
     bool isVoucher = false,
   }) {
+    final scope = (fallbackScope ?? '').toLowerCase();
+    if (_isMikolajScope(scope)) return const Color(0xFFB71C1C);
     final profile = resolve(profileId);
     if (profile != null) return profile.color;
-    final scope = (fallbackScope ?? '').toLowerCase();
     if (scope.contains('pepsi') || scope.contains('szam')) {
       return const Color(0xFF004B93);
     }
@@ -115,9 +124,10 @@ class ZabkaCardProfiles {
     String? fallbackScope, {
     bool isVoucher = false,
   }) {
+    final scope = (fallbackScope ?? '').toLowerCase();
+    if (_isMikolajScope(scope)) return Icons.redeem;
     final profile = resolve(profileId);
     if (profile != null) return profile.icon;
-    final scope = (fallbackScope ?? '').toLowerCase();
     if (scope.contains('pepsi') || scope.contains('szam')) {
       return Icons.local_pizza;
     }

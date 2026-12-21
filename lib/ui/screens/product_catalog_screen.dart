@@ -212,6 +212,9 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
                         PromoCatalogId.sevenDaysGaming => colors.isDark
                             ? const Color(0xFF90CAF9)
                             : const Color(0xFF1565C0),
+                        PromoCatalogId.mondelezMikolaj => colors.isDark
+                            ? const Color(0xFFEF9A9A)
+                            : const Color(0xFFB71C1C),
                         PromoCatalogId.pepsiGrajOSzame => colors.isDark
                             ? const Color(0xFF64B5F6)
                             : const Color(0xFF004B93),
