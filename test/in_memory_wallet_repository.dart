@@ -199,6 +199,9 @@ class InMemoryWalletRepository implements WalletRepository {
       customGroup: card.customGroup ?? existing.customGroup,
       notes: card.notes ?? existing.notes,
       balanceGrosze: card.balanceGrosze ?? existing.balanceGrosze,
+      balanceIsEstimated: card.balanceGrosze != null
+          ? card.balanceIsEstimated
+          : existing.balanceIsEstimated,
       expiresAt: card.expiresAt ?? existing.expiresAt,
       expiresAtRaw: card.expiresAtRaw ?? existing.expiresAtRaw,
       lastCheckedAt: card.lastCheckedAt ?? existing.lastCheckedAt,

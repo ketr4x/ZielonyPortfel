@@ -452,7 +452,7 @@ class _AddVoucherSheetState extends State<_AddVoucherSheet> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Jednorazowy, bez reszty. Nie działa w Żabka Nano.',
+                      'Jednorazowy, bez reszty.',
                       style: TextStyle(fontSize: 11.5, color: colors.mutedText),
                     ),
                   ),

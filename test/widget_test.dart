@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zabka_wallet/data/promo_product_catalog.dart';
 import 'package:zabka_wallet/main.dart';
+import 'package:zabka_wallet/models/gift_card.dart';
+import 'package:zabka_wallet/models/promo_code.dart';
 import 'package:zabka_wallet/services/backup_service.dart';
 import 'package:zabka_wallet/services/card_optimizer.dart';
 import 'package:zabka_wallet/services/settings_service.dart';
@@ -11,6 +13,8 @@ import 'package:zabka_wallet/state/wallet_controller.dart';
 import 'package:zabka_wallet/ui/screens/card_detail_screen.dart';
 import 'package:zabka_wallet/ui/screens/checkout_screen.dart';
 import 'package:zabka_wallet/ui/screens/payment_planner_screen.dart';
+import 'package:zabka_wallet/ui/screens/promo_codes_screen.dart';
+import 'package:zabka_wallet/ui/screens/settings_screen.dart';
 
 import 'in_memory_wallet_repository.dart';
 
@@ -440,6 +444,209 @@ void main() {
     expect(find.text('Dozwolone produkty (153)'), findsOneWidget);
     expect(find.text('30.01.2027'), findsOneWidget);
     expect(find.text('Regulamin akcji'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  test('GiftCard calendar-day expiry avoids time-of-day off-by-one bugs', () {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    GiftCard cardWithExpiry(DateTime exp) => GiftCard(
+          cardNumber: '6012000000001234',
+          pin: '1234',
+          expiresAt: exp,
+          createdAt: now,
+          updatedAt: now,
+        );
+
+    final yesterday = cardWithExpiry(today.subtract(const Duration(days: 1)));
+    expect(yesterday.daysUntilExpiry, -1);
+    expect(yesterday.isExpired, isTrue);
+    expect(yesterday.isExpiringSoon, isFalse);
+
+    final expiresToday = cardWithExpiry(today);
+    expect(expiresToday.daysUntilExpiry, 0);
+    expect(expiresToday.isExpired, isFalse);
+    expect(expiresToday.isExpiringSoon, isTrue);
+
+    final in14Days = cardWithExpiry(today.add(const Duration(days: 14)));
+    expect(in14Days.daysUntilExpiry, 14);
+    expect(in14Days.isExpiringSoon, isTrue);
+
+    final in15Days = cardWithExpiry(today.add(const Duration(days: 15)));
+    expect(in15Days.daysUntilExpiry, 15);
+    expect(in15Days.isExpiringSoon, isFalse);
+  });
+
+  testWidgets(
+      'CheckoutScreen dynamic deck does not skip next card when first voucher is marked used',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    await controller.addVouchersBatch(
+      codes: ['VOUCHER1', 'VOUCHER2', 'VOUCHER3'],
+      promotionName: 'Pepsi Graj o Szamę',
+      valueGrosze: 1000,
+    );
+
+    // Dynamic CheckoutScreen (no initialCards -> follows controller.activeCards).
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CheckoutScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('VOUCHER1'), findsAtLeastNWidgets(1));
+
+    await tester.tap(find.text('Oznacz bon jako zużyty'));
+    await tester.pumpAndSettle();
+
+    // Must land on VOUCHER2 (NOT skip to VOUCHER3!).
+    expect(find.text('VOUCHER2'), findsAtLeastNWidgets(1));
+    expect(find.text('Kasa (1/2)'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'CardDetailScreen supports editing gift card balance/expiry, clearing expiresAtRaw, and barcode zoom',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    final saved = await controller.addOrUpdateManualCard(
+      cardNumber: '6012555566667777',
+      pin: '1234',
+      productScope: '7Days',
+      balanceGrosze: 2000,
+      expiresAt: DateTime(2027, 1, 30),
+    );
+    await db.updateGiftCardEditableFields(
+      id: saved.id!,
+      expiresAtRaw: '30.01.2027',
+    );
+    await controller.reloadAll();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CardDetailScreen(controller: controller, cardId: saved.id!),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tap barcode -> fullscreen zoom dialog opens.
+    await tester.tap(find.byType(BarcodeWidget));
+    await tester.pumpAndSettle();
+    expect(find.text('Dotknij dowolne miejsce, aby wrócić'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+
+    // Open Edit dialog -> update balance to 12,50 and clear expiry date.
+    await tester.tap(find.byIcon(Icons.edit));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Saldo'),
+      '12,50',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Ważna do'),
+      '',
+    );
+    await tester.tap(find.text('Zapisz'));
+    await tester.pumpAndSettle();
+
+    final updated = controller.cards.firstWhere((c) => c.id == saved.id);
+    expect(updated.balanceGrosze, 1250);
+    expect(updated.expiresAt, isNull);
+    expect(updated.expiresAtRaw, isNull);
+    expect(find.text('12,50 zł'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'PromoCodesScreen supports search and delete confirmation; SettingsScreen confirms group delete & disconnects backup folder',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsService(prefs);
+    await settings.setAutoBackupFolder(
+      uri: 'content://test/backup',
+      name: 'ZabkaBackups',
+    );
+    final db = InMemoryWalletRepository();
+    final backup = BackupService(db: db, settings: settings);
+    final controller = WalletController(
+      db: db,
+      settings: settings,
+      backupService: backup,
+    );
+    await controller.initialize();
+
+    await controller.addPromoCodesBulk(
+      campaign: PromoCampaign.gamingZabka,
+      rawText: 'ALPHA12345\nBRAVO67890',
+    );
+    await controller.addOrUpdateGroup('Weekend', 0xFF006837);
+
+    // 1. PromoCodesScreen search filters list cleanly.
+    await tester.pumpWidget(
+      MaterialApp(home: PromoCodesScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'BRAVO');
+    await tester.pumpAndSettle();
+
+    expect(find.text('BRAVO67890'), findsOneWidget);
+    expect(find.text('ALPHA12345'), findsNothing);
+
+    // 2. SettingsScreen exposes backup folder disconnect and confirms group delete.
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.link_off), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.link_off));
+    await tester.pumpAndSettle();
+    expect(settings.autoBackupFolderName, isNull);
+
+    await tester.scrollUntilVisible(
+      find.text('Weekend'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.pumpAndSettle();
+    expect(find.text('Usunąć grupę?'), findsOneWidget);
+    await tester.tap(find.text('Usuń'));
+    await tester.pumpAndSettle();
+    expect(controller.groups, isEmpty);
 
     controller.dispose();
   });

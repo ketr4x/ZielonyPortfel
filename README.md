@@ -1,45 +1,35 @@
 # Zielony Portfel
 
-Aplikacja na Androida (Flutter + natywny Kotlin) do lokalnego zarządzania kartami podarunkowymi i kodami promocyjnymi, z obsługą trybu offline przy kasie, automatycznej/półautomatycznej wymiany kodów, odświeżania sald, doboru kart pod kwotę zakupu oraz kopii zapasowych JSON.
+Prosta aplikacja na Androida (Flutter + trochę natywnego Kotlina) do trzymania kart podarunkowych, bonów rabatowych i kodów promocyjnych w jednym miejscu. Wszystko siedzi lokalnie w SQLite, więc przy kasie nie trzeba mieć zasięgu.
 
-> **Uwaga:** Projekt ma charakter prywatny i nieoficjalny — nie jest powiązany, autoryzowany ani sponsorowany przez Żabka Polska sp. z o.o. ani organizatorów promocji.
+> Projekt jest prywatny i nieoficjalny. Nie ma żadnego powiązania z Żabką ani organizatorami promocji.
 
-## Najważniejsze funkcje
+## Co potrafi
 
-- **Portfel kart offline-first (SQLite WAL)**
-  - Przechowywanie numerów kart, 4-cyfrowych PIN-ów, sald (w groszach), dat ważności, profili (`profileId`), własnych grup, notatek oraz historii operacji (`events`).
-  - Archiwizacja zamiast przypadkowego trwałego usuwania.
-- **Kopia zapasowa bez utraty kuponów**
-  - Automatyczny zapis kopii JSON po zmianach do pamięci wewnętrznej oraz do wybranego folderu na urządzeniu (Android Storage Access Framework).
-  - Ręczny eksport/udostępnianie pliku `.json` oraz niedestrukcyjny import ze scalaniem.
-- **Wymiana kodów promocyjnych**
-  - **Masowe wklejanie** kodów (linia po linii) z deduplikacją.
-  - **Gamingcards (`gaming.zabka.pl/gamingcards/`)** — w pełni automatyczna kolejka HTTP z konfigurowalnym opóźnieniem (ochrona przed blokadą 15 min), obsługą domyślnego 6-cyfrowego `access_pin` (zapisywanego przed wysłaniem) oraz odzyskiwaniem kodów aktywowanych wcześniej poza aplikacją (`pin_required`).
-  - **7Days (`gameticon.com/mondelez/`)** — półautomatyczna kolejka w widocznym WebView z natychmiastowym zapisem jednorazowej odpowiedzi JSON.
-  - **Przenoszenie błędnych kodów** między kampaniami oraz automatyczne oznaczanie jako **Odrzucony** (wykluczony ze wszystkich kolejek), gdy kod zawiedzie we wszystkich promocjach.
-- **Odświeżanie sald (`zabka.pl/karta-zabka/`)**
-  - Kolejkowy tryb półautomatyczny w natywnym `SafeWebView` (Hybrid Composition + automatyczne odzyskiwanie procesu renderera przy `onRenderProcessGone`).
-  - Automatyczne parsowanie salda, ważności, historii transakcji i typu karty (`profileId`).
-- **Dobór kart do zakupu (max 2 karty / transakcja)**
-  - Kalkulator dobierający 1–2 karty na podaną kwotę i kategorię (lub wybrany produkt z regulaminu) tak, aby możliwie dobijać karty do `0,00 zł`, ze wskazaniem dokładnej kolejności skanowania.
-- **Katalog produktów z regulaminów promocji**
-  - Wbudowana, przeszukiwalna lista dozwolonych produktów (z indeksami i EAN) dla promocji *Milka, Nussbeisser czas na Gaming!* oraz *7days czas na Gaming!*.
-- **Tryb kasy i Dark Mode**
-  - Pełnoekranowy wektorowy kod kreskowy **CODE128** na białym tle (zawsze czytelny dla skanera, również w trybie ciemnym), duży PIN, maksymalna jasność + brak wygaszania ekranu, szybkie przesuwanie kart i przycisk *„Użyto przy kasie”*.
-  - Obsługa motywu **System / Jasny / Ciemny**.
+- **Karty i bony offline** - zapis numerów kart, 4-cyfrowych PIN-ów, bonów jednorazowych (bez PIN-u, np. z e-maila), sald, dat ważności, notatek, własnych grup i historii transakcji. Zamiast od razu usuwać, karty można archiwizować.
+- **Tryb kasy** - kod kreskowy CODE128 na białym tle (także w dark mode), duży PIN/kod bonu, podbicie jasności ekranu bez wygaszania, zoom kodu po dotknięciu i szybkie oznaczanie użytej karty z odjęciem szacowanego salda (i opcją Cofnij).
+- **Kody promocyjne** - wklejanie hurtowe (nowe linie, przecinki, spacje, średniki) z pomijaniem duplikatów:
+  - **Gamingcards** (`gaming.zabka.pl`) - automatyczna kolejka HTTP z opóźnieniem między zapytaniami i obsługą 6-cyfrowego PIN-u dostępu.
+  - **7Days** (`gameticon.com/mondelez`) - kolejka w WebView z podpowiadaniem kodu i zapisem jednorazowej odpowiedzi JSON od razu po zatwierdzeniu.
+  - **Pepsi Graj o Szamę** (`joy-pepsico.eu`) - kolejka kodów spod zawleczek z licznikiem dziennego limitu (10/dzień), sprawdzaniem statusu akcji i ręcznym zapisem wygranych bonów.
+  - Błędne kody można przerzucić między Gamingcards i 7Days; jeśli nie zadziałają nigdzie, trafiają do odrzuconych.
+- **Odświeżanie sald** - kolejka dla `zabka.pl/karta-zabka/` w natywnym `SafeWebView` (z odzyskiwaniem po crashu renderera). Wpisuje numer i PIN, a po potwierdzeniu weryfikacji parsuje saldo, ważność, profil i historię operacji.
+- **Kalkulator płatności** - dobiera karty (maks. 2 na paragon, również dla 1-4 zakupów pod rząd z ponownym użyciem końcówek) tak, żeby jak najwięcej kart zbić do `0,00 zł`. Uwzględnia też jednorazowe bony bez wydawania reszty.
+- **Katalog produktów** - przeszukiwalne listy z regulaminów (Milka / Gaming 30 zł, 7Days 20 zł, Mikołaj / Mondelez 20 zł, Pepsi Graj o Szamę), żeby szybko sprawdzić, co przejdzie na danej karcie.
+- **Kopie zapasowe JSON** - auto-zapis po zmianach (lokalnie + opcjonalnie do wybranego folderu przez Android SAF), ręczny eksport/udostępnianie oraz import scalający dane bez nadpisywania istniejących kart.
 
-## Architektura projektu
+## Struktura
 
-- `lib/models/` — modele danych (`GiftCard`, `PromoCode`, `CardGroup`, mapowanie `ZabkaCardProfiles`).
-- `lib/data/` — baza SQLite (`AppDatabase`), interfejs `WalletRepository` oraz katalog produktów (`PromoProductCatalog`).
-- `lib/services/` — klient HTTP `GamingcardsApiClient`, parser HTML `ZabkaHtmlParser`, optymalizator płatności `CardPaymentOptimizer`, `BackupService`, `SettingsService`, skrypty WebView oraz `NativeBridge`.
-- `lib/state/` — kontroler stanu `WalletController`.
-- `lib/ui/` — motywy Material 3 (Light/Dark) oraz ekrany (Karty, Kody, Kasa, Dobierz karty, Katalog produktów, Kolejka WebView, Szczegóły karty, Ustawienia).
-- `android/app/src/main/kotlin/dev/ketr4x/zielony_portfel/` — `MainActivity.kt` (Android SAF, kontrola jasności/wakelock) oraz `SafeWebView.kt` (natywny PlatformView WebView z obsługą `onRenderProcessGone`).
+- `lib/models/` - modele (`GiftCard`, `PromoCode`, `CardGroup`, profile kart)
+- `lib/data/` - SQLite (`AppDatabase`), repozytorium i katalog produktów
+- `lib/services/` - API (Gamingcards, Pepsi), parsery HTML/tekstu bonów, kalkulator płatności, backup, skrypty WebView i bridge natywny
+- `lib/state/` - `WalletController`
+- `lib/ui/` - motywy (System / Jasny / Ciemny) i ekrany
+- `android/.../zielony_portfel/` - `MainActivity.kt` (SAF, jasność ekranu) i `SafeWebView.kt`
 
-## Budowanie i testy
+## Budowanie
 
-Wymagania: Flutter SDK (stable), JDK 17, Android SDK (API 35/36).
+Wymagane: Flutter (stable), JDK 17, Android SDK.
 
 ```bash
 flutter pub get
@@ -48,19 +38,19 @@ flutter test
 flutter build apk --release
 ```
 
-Zbudowany plik APK trafi do `build/app/outputs/flutter-apk/app-release.apk`.
+Gotowy plik wyląduje w `build/app/outputs/flutter-apk/app-release.apk` (do szybkiego buildu pod nowsze telefony można dorzucić `--target-platform android-arm64`).
 
-## Wydawanie nowej wersji (GitHub Release)
+## Release (GitHub Actions)
 
-W repozytorium skonfigurowano workflow [`.github/workflows/release.yml`](.github/workflows/release.yml):
-- Wypchnięcie tagu zaczynającego się od `v` automatycznie uruchamia testy, buduje APK (`arm64-v8a` i `universal`) oraz publikuje **GitHub Release** z sumami `SHA256SUMS.txt`:
-  ```bash
-  git tag v1.0.0
-  git push origin v1.0.0
-  ```
-- Wydanie można też uruchomić ręcznie z zakładki **Actions → Release Android APK → Run workflow**.
-- Opcjonalnie możesz dodać w *Settings → Secrets → Actions* sekrety `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, aby wydania były podpisywane własnym kluczem release.
+Workflow w [`.github/workflows/release.yml`](.github/workflows/release.yml) odpala testy, buduje APK (`arm64-v8a` i `universal`) i wrzuca GitHub Release z `SHA256SUMS.txt` po wypchnięciu tagu `v*`:
+
+```bash
+git tag v1.0.3
+git push origin v1.0.3
+```
+
+Da się go też puścić ręcznie z zakładki Actions. Jeśli chcesz podpisywać release własnym kluczem, ustaw w sekretach repo `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` i `ANDROID_KEY_PASSWORD`.
 
 ## Licencja
 
-Projekt udostępniony na licencji [MIT](LICENSE).
+[MIT](LICENSE)

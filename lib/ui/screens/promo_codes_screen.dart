@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/promo_code.dart';
 import '../../state/wallet_controller.dart';
@@ -18,6 +19,105 @@ class PromoCodesScreen extends StatefulWidget {
 class _PromoCodesScreenState extends State<PromoCodesScreen> {
   PromoCampaign? _campaignFilter;
   PromoCodeStatus? _statusFilter;
+  bool _searchExpanded = false;
+  String _searchQuery = '';
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _openSearch() {
+    setState(() => _searchExpanded = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  void _closeSearch() {
+    _searchCtrl.clear();
+    setState(() {
+      _searchQuery = '';
+      _searchExpanded = false;
+    });
+  }
+
+  Future<void> _confirmDeletePromoCode(
+    BuildContext context,
+    PromoCode code,
+  ) async {
+    if (code.id == null) return;
+    if (code.isExhausted || code.status == PromoCodeStatus.noWin) {
+      await widget.controller.deletePromoCode(code.id!);
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usunąć kod?'),
+        content: Text(
+          'Usunąć kod „${code.code}” (${code.status.label}) z listy?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Usuń'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await widget.controller.deletePromoCode(code.id!);
+    }
+  }
+
+  Future<void> _confirmDeleteExhausted(
+    BuildContext context,
+    int exhaustedCount,
+  ) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usunąć odrzucone kody?'),
+        content: Text(
+          'Trwale usunąć $exhaustedCount odrzuconych kodów, które nie zadziałały w żadnej promocji?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Usuń odrzucone'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !context.mounted) return;
+    final removed = await widget.controller.deleteAllExhaustedPromoCodes();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Usunięto $removed odrzuconych kodów.'),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -45,6 +145,17 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
         final exhaustedCount = ctrl.exhaustedPromoCodes.length;
         final queueState = ctrl.gamingQueue;
         final colors = AppColors.of(context);
+        final q = _searchQuery.trim().toLowerCase();
+
+        final campaignCounts = <PromoCampaign, int>{};
+        final statusCounts = <PromoCodeStatus, int>{};
+        for (final code in ctrl.promoCodes) {
+          campaignCounts[code.campaign] =
+              (campaignCounts[code.campaign] ?? 0) + 1;
+          if (_campaignFilter == null || code.campaign == _campaignFilter) {
+            statusCounts[code.status] = (statusCounts[code.status] ?? 0) + 1;
+          }
+        }
 
         final filtered = ctrl.promoCodes.where((code) {
           if (_campaignFilter != null && code.campaign != _campaignFilter) {
@@ -53,13 +164,66 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
           if (_statusFilter != null && code.status != _statusFilter) {
             return false;
           }
+          if (q.isNotEmpty) {
+            return code.code.toLowerCase().contains(q) ||
+                code.campaign.label.toLowerCase().contains(q) ||
+                (code.accessPin?.toLowerCase().contains(q) ?? false) ||
+                (code.lastError?.toLowerCase().contains(q) ?? false);
+          }
           return true;
         }).toList();
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Kody promocyjne'),
-          ),
+        return PopScope(
+          canPop: !_searchExpanded,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _searchExpanded) _closeSearch();
+          },
+          child: Scaffold(
+            appBar: _searchExpanded
+                ? AppBar(
+                    leading: IconButton(
+                      tooltip: 'Zamknij wyszukiwanie',
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: _closeSearch,
+                    ),
+                    title: TextField(
+                      controller: _searchCtrl,
+                      focusNode: _searchFocusNode,
+                      onChanged: (v) => setState(() => _searchQuery = v),
+                      style: const TextStyle(color: Colors.white, fontSize: 16),
+                      cursorColor: Colors.white,
+                      decoration: const InputDecoration(
+                        hintText: 'Szukaj kodu, PIN-u lub błędu...',
+                        hintStyle: TextStyle(color: Colors.white60),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    actions: [
+                      if (_searchCtrl.text.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Wyczyść',
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        ),
+                    ],
+                  )
+                : AppBar(
+                    title: const Text('Kody promocyjne'),
+                    actions: [
+                      IconButton(
+                        tooltip: 'Szukaj kodów',
+                        icon: const Icon(Icons.search),
+                        onPressed: _openSearch,
+                      ),
+                    ],
+                  ),
           floatingActionButton: FloatingActionButton.extended(
             heroTag: 'fab_promo_codes',
             onPressed: () => showBulkAddPromoCodesSheet(context, ctrl),
@@ -71,8 +235,9 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 92),
             children: [
-              // Action cards for both campaign queues
-              Card(
+              // Action cards for campaign queues (hidden while searching so matches appear immediately)
+              if (!_searchExpanded) ...[
+                Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -348,22 +513,17 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
                             if (exhaustedCount > 0)
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.red.shade800,
-                                  side: BorderSide(color: Colors.red.shade300),
+                                  foregroundColor: colors.dangerText,
+                                  side: BorderSide(
+                                    color: colors.dangerText.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                  ),
                                 ),
-                                onPressed: () async {
-                                  final removed =
-                                      await ctrl.deleteAllExhaustedPromoCodes();
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Usunięto $removed odrzuconych kodów.',
-                                        ),
-                                      ),
-                                    );
-                                  }
-                                },
+                                onPressed: () => _confirmDeleteExhausted(
+                                  context,
+                                  exhaustedCount,
+                                ),
                                 icon: const Icon(Icons.delete_sweep, size: 18),
                                 label: Text(
                                   'Usuń odrzucone ($exhaustedCount)',
@@ -377,26 +537,40 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
+              ],
 
-              // Filter chips
+              // Filter chips with live counts
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
                   ChoiceChip(
-                    label: const Text('Wszystkie kampanie'),
+                    label: Text(
+                      ctrl.promoCodes.isEmpty
+                          ? 'Wszystkie kampanie'
+                          : 'Wszystkie (${ctrl.promoCodes.length})',
+                    ),
                     selected: _campaignFilter == null,
                     onSelected: (_) => setState(() => _campaignFilter = null),
                   ),
                   ChoiceChip(
-                    label: const Text('Gamingcards'),
+                    label: Text(
+                      (campaignCounts[PromoCampaign.gamingZabka] ?? 0) > 0
+                          ? 'Gamingcards (${campaignCounts[PromoCampaign.gamingZabka]})'
+                          : 'Gamingcards',
+                    ),
                     selected: _campaignFilter == PromoCampaign.gamingZabka,
                     onSelected: (_) => setState(
                       () => _campaignFilter = PromoCampaign.gamingZabka,
                     ),
                   ),
                   ChoiceChip(
-                    label: const Text('7Days'),
+                    label: Text(
+                      (campaignCounts[PromoCampaign.sevenDaysGameticon] ?? 0) >
+                              0
+                          ? '7Days (${campaignCounts[PromoCampaign.sevenDaysGameticon]})'
+                          : '7Days',
+                    ),
                     selected:
                         _campaignFilter == PromoCampaign.sevenDaysGameticon,
                     onSelected: (_) => setState(
@@ -404,7 +578,11 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
                     ),
                   ),
                   ChoiceChip(
-                    label: const Text('Pepsi Graj o Szamę'),
+                    label: Text(
+                      (campaignCounts[PromoCampaign.pepsiGrajOSzame] ?? 0) > 0
+                          ? 'Pepsi Graj o Szamę (${campaignCounts[PromoCampaign.pepsiGrajOSzame]})'
+                          : 'Pepsi Graj o Szamę',
+                    ),
                     selected: _campaignFilter == PromoCampaign.pepsiGrajOSzame,
                     onSelected: (_) => setState(
                       () => _campaignFilter = PromoCampaign.pepsiGrajOSzame,
@@ -424,7 +602,11 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
                   ),
                   for (final status in PromoCodeStatus.values)
                     FilterChip(
-                      label: Text(status.label),
+                      label: Text(
+                        (statusCounts[status] ?? 0) > 0
+                            ? '${status.label} (${statusCounts[status]})'
+                            : status.label,
+                      ),
                       selected: _statusFilter == status,
                       onSelected: (_) => setState(() => _statusFilter = status),
                     ),
@@ -482,11 +664,24 @@ class _PromoCodesScreenState extends State<PromoCodesScreen> {
                         _openPepsiQueue(context, ctrl, [code]);
                       }
                     },
-                    onDelete: () => ctrl.deletePromoCode(code.id!),
+                    onCopyCode: () {
+                      HapticFeedback.lightImpact();
+                      Clipboard.setData(ClipboardData(text: code.code));
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text('Skopiowano kod: ${code.code}'),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                    },
+                    onDelete: () => _confirmDeletePromoCode(context, code),
                   ),
                   const SizedBox(height: 8),
                 ],
             ],
+          ),
           ),
         );
       },
@@ -883,6 +1078,7 @@ class _PromoPinDialogState extends State<_PromoPinDialog> {
 class _PromoCodeTile extends StatelessWidget {
   const _PromoCodeTile({
     required this.item,
+    required this.onCopyCode,
     required this.onEditPin,
     required this.onRetry,
     required this.onExhaust,
@@ -892,6 +1088,7 @@ class _PromoCodeTile extends StatelessWidget {
   });
 
   final PromoCode item;
+  final VoidCallback onCopyCode;
   final VoidCallback onEditPin;
   final VoidCallback onRetry;
   final VoidCallback onExhaust;
@@ -919,6 +1116,7 @@ class _PromoCodeTile extends StatelessWidget {
     final color = _statusColor(context, item.status);
     return Card(
       child: ListTile(
+        onTap: onCopyCode,
         title: Row(
           children: [
             Expanded(

@@ -157,19 +157,27 @@ class GiftCard {
     return raw.replaceAll(RegExp(r'\D'), '');
   }
 
-  bool get isExpired =>
-      expiresAt != null &&
-      DateTime(expiresAt!.year, expiresAt!.month, expiresAt!.day)
-          .isBefore(DateTime(
-        DateTime.now().year,
-        DateTime.now().month,
-        DateTime.now().day,
-      ));
+  /// Whole calendar days from today until [expiresAt] (0 = today, negative = expired).
+  int? get daysUntilExpiry {
+    if (expiresAt == null) return null;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expiryDay = DateTime(
+      expiresAt!.year,
+      expiresAt!.month,
+      expiresAt!.day,
+    );
+    return expiryDay.difference(today).inDays;
+  }
+
+  bool get isExpired {
+    final days = daysUntilExpiry;
+    return days != null && days < 0;
+  }
 
   bool get isExpiringSoon {
-    if (expiresAt == null || isExpired) return false;
-    final diff = expiresAt!.difference(DateTime.now()).inDays;
-    return diff >= 0 && diff <= 14;
+    final days = daysUntilExpiry;
+    return days != null && days >= 0 && days <= 14;
   }
 
   PromoCatalogId? get promoCatalog => PromoProductCatalog.resolveForCard(this);

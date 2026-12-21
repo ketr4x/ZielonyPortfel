@@ -197,23 +197,28 @@ class CardDetailScreen extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 16),
-                      // Barcode MUST always sit on a pure white quiet-zone for scanners
-                      Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 12,
-                        ),
-                        child: BarcodeWidget(
-                          barcode: Barcode.code128(),
-                          data: card.cardNumber,
-                          height: 84,
-                          drawText: false,
-                          color: Colors.black,
-                          backgroundColor: Colors.white,
+                      // Barcode MUST always sit on a pure white quiet-zone for scanners.
+                      // Tap to open fullscreen high-contrast view.
+                      InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => _openBarcodeFullscreen(context, card),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          ),
+                          child: BarcodeWidget(
+                            barcode: Barcode.code128(),
+                            data: card.cardNumber,
+                            height: 84,
+                            drawText: false,
+                            color: Colors.black,
+                            backgroundColor: Colors.white,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -511,8 +516,9 @@ class CardDetailScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          card.redeemInstruction ??
-                              PromoProductCatalog.defaultVoucherRedeemRules,
+                          PromoProductCatalog.displayVoucherRedeemRules(
+                            card.redeemInstruction,
+                          ),
                           style: TextStyle(
                             fontSize: 13,
                             color: colors.mutedText,
@@ -591,6 +597,108 @@ class CardDetailScreen extends StatelessWidget {
     }
   }
 
+  void _openBarcodeFullscreen(BuildContext context, GiftCard card) {
+    HapticFeedback.selectionClick();
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.white,
+        child: SafeArea(
+          child: InkWell(
+            onTap: () => Navigator.of(ctx).pop(),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${card.displayType} • ${card.formattedBalance}',
+                          style: const TextStyle(
+                            color: Colors.black87,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Zamknij powiększenie',
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close, color: Colors.black87),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 20,
+                    ),
+                    child: BarcodeWidget(
+                      barcode: Barcode.code128(),
+                      data: card.cardNumber,
+                      height: 170,
+                      drawText: false,
+                      color: Colors.black,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    card.formattedCardNumber,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
+                      color: Colors.black87,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0F6F2),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        card.isVoucher
+                            ? 'KOD: ${card.formattedCardNumber}'
+                            : 'PIN: ${card.pin.split('').join(' ')}',
+                        style: TextStyle(
+                          fontSize: card.isVoucher ? 30 : 32,
+                          fontWeight: FontWeight.w900,
+                          fontFamily: card.isVoucher ? 'monospace' : null,
+                          letterSpacing: card.isVoucher ? 3.5 : 3,
+                          color: const Color(0xFF004D28),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  const Text(
+                    'Dotknij dowolne miejsce, aby wrócić',
+                    style: TextStyle(color: Colors.black45, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _showEditDialog(BuildContext context, GiftCard card) async {
     final result = await showDialog<
         ({
@@ -599,7 +707,9 @@ class CardDetailScreen extends StatelessWidget {
           String? group,
           String notes,
           int? balanceGrosze,
+          bool balanceChanged,
           DateTime? expiresAt,
+          bool expiryChanged,
           bool clearExpiresAt,
         })>(
       context: context,
@@ -619,10 +729,15 @@ class CardDetailScreen extends StatelessWidget {
         clearCustomGroup: result.group == null,
         notes: result.notes,
         clearNotes: result.notes.isEmpty,
-        balanceGrosze: card.isVoucher ? result.balanceGrosze : null,
-        balanceIsEstimated: card.isVoucher ? false : null,
-        expiresAt: card.isVoucher ? result.expiresAt : null,
-        clearExpiresAt: card.isVoucher && result.clearExpiresAt,
+        balanceGrosze: result.balanceChanged ? result.balanceGrosze : null,
+        balanceIsEstimated:
+            result.balanceChanged && result.balanceGrosze != null
+                ? false
+                : null,
+        expiresAt: result.expiryChanged ? result.expiresAt : null,
+        clearExpiresAt: result.clearExpiresAt,
+        clearExpiresAtRaw:
+            result.clearExpiresAt || (result.expiryChanged && result.expiresAt != null),
       );
     }
   }
@@ -649,6 +764,9 @@ class _EditCardDialogState extends State<_EditCardDialog> {
   late final TextEditingController _balanceCtrl;
   late final TextEditingController _expiryCtrl;
   late final TextEditingController _notesCtrl;
+  late final String _initialBalanceText;
+  late final String _initialExpiryText;
+  DateTime? _selectedExpiry;
   String? _selectedGroup;
 
   @override
@@ -656,20 +774,36 @@ class _EditCardDialogState extends State<_EditCardDialog> {
     super.initState();
     _pinCtrl = TextEditingController(text: widget.card.pin);
     _scopeCtrl = TextEditingController(text: widget.card.productScope ?? '');
-    _balanceCtrl = TextEditingController(
-      text: widget.card.balanceGrosze != null
-          ? '${widget.card.balanceGrosze! ~/ 100},${(widget.card.balanceGrosze! % 100).toString().padLeft(2, '0')}'
-          : '',
-    );
-    _expiryCtrl = TextEditingController(
-      text: widget.card.expiresAt != null
-          ? AppFormatters.date(widget.card.expiresAt)
-          : (widget.card.expiresAtRaw ?? ''),
-    );
+    _initialBalanceText = widget.card.balanceGrosze != null
+        ? '${widget.card.balanceGrosze! ~/ 100},${(widget.card.balanceGrosze! % 100).toString().padLeft(2, '0')}'
+        : '';
+    _balanceCtrl = TextEditingController(text: _initialBalanceText);
+    _selectedExpiry = widget.card.expiresAt;
+    _initialExpiryText = widget.card.expiresAt != null
+        ? AppFormatters.date(widget.card.expiresAt)
+        : (widget.card.expiresAtRaw ?? '');
+    _expiryCtrl = TextEditingController(text: _initialExpiryText);
     _notesCtrl = TextEditingController(text: widget.card.notes ?? '');
     _selectedGroup = widget.groupNames.contains(widget.card.customGroup)
         ? widget.card.customGroup
         : null;
+  }
+
+  Future<void> _pickExpiryDate() async {
+    final now = DateTime.now();
+    final initial = _selectedExpiry ?? now.add(const Duration(days: 60));
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isBefore(DateTime(2024)) ? now : initial,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2035),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedExpiry = picked;
+        _expiryCtrl.text = AppFormatters.date(picked);
+      });
+    }
   }
 
   @override
@@ -726,34 +860,37 @@ class _EditCardDialogState extends State<_EditCardDialog> {
                   ),
               ],
             ),
-            if (isVoucher) ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _balanceCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'Wartość bonu',
-                        suffixText: 'zł',
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _balanceCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: isVoucher ? 'Wartość bonu' : 'Saldo',
+                      suffixText: 'zł',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _expiryCtrl,
+                    decoration: InputDecoration(
+                      labelText: isVoucher ? 'Ważny do' : 'Ważna do',
+                      hintText: 'DD.MM.RRRR',
+                      suffixIcon: IconButton(
+                        tooltip: 'Wybierz datę',
+                        icon: const Icon(Icons.calendar_today, size: 17),
+                        onPressed: _pickExpiryDate,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _expiryCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Ważny do',
-                        hintText: 'DD.MM.RRRR',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String?>(
               initialValue: _selectedGroup,
@@ -788,19 +925,27 @@ class _EditCardDialogState extends State<_EditCardDialog> {
         ),
         FilledButton(
           onPressed: () {
+            final balanceText = _balanceCtrl.text.trim();
             final expiryText = _expiryCtrl.text.trim();
+            final balanceChanged = balanceText != _initialBalanceText;
+            final expiryChanged = expiryText != _initialExpiryText;
+            final parsedBalance = balanceText.isNotEmpty
+                ? ZabkaHtmlParser.parseAmountToGrosze(balanceText)
+                : null;
+            final parsedExpiry = expiryText.isNotEmpty
+                ? (ZabkaHtmlParser.parseFlexibleDate(expiryText) ??
+                    _selectedExpiry)
+                : null;
             Navigator.of(context).pop((
               pin: _pinCtrl.text.trim(),
               scope: _scopeCtrl.text.trim(),
               group: _selectedGroup,
               notes: _notesCtrl.text.trim(),
-              balanceGrosze: _balanceCtrl.text.trim().isNotEmpty
-                  ? ZabkaHtmlParser.parseAmountToGrosze(_balanceCtrl.text)
-                  : null,
-              expiresAt: expiryText.isNotEmpty
-                  ? ZabkaHtmlParser.parseFlexibleDate(expiryText)
-                  : null,
-              clearExpiresAt: isVoucher && expiryText.isEmpty,
+              balanceGrosze: parsedBalance,
+              balanceChanged: balanceChanged && parsedBalance != null,
+              expiresAt: parsedExpiry,
+              expiryChanged: expiryChanged,
+              clearExpiresAt: expiryChanged && expiryText.isEmpty,
             ));
           },
           child: const Text('Zapisz'),

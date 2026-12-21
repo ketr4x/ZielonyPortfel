@@ -68,4 +68,8 @@ class PepsiPromoApiClient {
       );
     }
   }
+
+  void close() {
+    _client.close();
+  }
 }

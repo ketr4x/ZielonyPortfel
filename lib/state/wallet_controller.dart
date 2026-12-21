@@ -489,9 +489,9 @@ class WalletController extends ChangeNotifier {
   }
 
   String _expiryBucket(GiftCard card) {
-    if (card.expiresAt == null) return 'Brak daty ważności';
-    if (card.isExpired) return 'Wygasłe';
-    final days = card.expiresAt!.difference(DateTime.now()).inDays;
+    final days = card.daysUntilExpiry;
+    if (days == null) return 'Brak daty ważności';
+    if (days < 0) return 'Wygasłe';
     if (days <= 14) return 'Wygasają wkrótce (≤ 14 dni)';
     if (days <= 60) return 'Wygasają w ciągu 2 miesięcy';
     return 'Długa ważność (> 60 dni)';
@@ -1343,6 +1343,7 @@ class WalletController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _gamingcardsApi.close();
+    _pepsiPromoApi.close();
     super.dispose();
   }
 }

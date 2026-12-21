@@ -104,25 +104,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             : 'Nie wybrano — kopia zapisuje się tylko w aplikacji.',
                       ),
                       isThreeLine: settings.autoBackupFolderName != null,
-                      trailing: FilledButton.tonal(
-                        onPressed: () async {
-                          final picked =
-                              await ctrl.pickAndConfigureAutoBackupFolder();
-                          if (context.mounted && picked != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Folder kopii: ${picked.name}',
-                                ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (settings.autoBackupFolderName != null)
+                            IconButton(
+                              tooltip: 'Odłącz folder kopii',
+                              icon: Icon(
+                                Icons.link_off,
+                                color: colors.mutedText,
                               ),
-                            );
-                          }
-                        },
-                        child: Text(
-                          settings.autoBackupFolderName == null
-                              ? 'Wybierz'
-                              : 'Zmień',
-                        ),
+                              onPressed: () async {
+                                await ctrl.clearAutoBackupFolder();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Odłączono folder automatycznej kopii.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          FilledButton.tonal(
+                            onPressed: () async {
+                              final picked =
+                                  await ctrl.pickAndConfigureAutoBackupFolder();
+                              if (context.mounted && picked != null) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Folder kopii: ${picked.name}',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                            child: Text(
+                              settings.autoBackupFolderName == null
+                                  ? 'Wybierz'
+                                  : 'Zmień',
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     if (settings.lastBackupError != null)
@@ -311,12 +336,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                               title: Text(ctrl.groups[i].name),
                               trailing: IconButton(
+                                tooltip: 'Usuń grupę',
                                 icon: Icon(
                                   Icons.delete_outline,
                                   color: colors.dangerText,
                                 ),
-                                onPressed: () =>
-                                    ctrl.deleteGroup(ctrl.groups[i].name),
+                                onPressed: () => _confirmDeleteGroup(
+                                  context,
+                                  ctrl.groups[i].name,
+                                ),
                               ),
                             ),
                           ],
@@ -326,7 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 24),
               Center(
                 child: Text(
-                  'Zielony Portfel',
+                  'Zielony Portfel • ${ctrl.cards.length} kart/bonów • ${ctrl.promoCodes.length} kodów',
                   style: TextStyle(
                     fontSize: 12,
                     color: colors.mutedText,
@@ -397,6 +425,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (result != null && result.name.trim().isNotEmpty) {
       await widget.controller.addOrUpdateGroup(result.name, result.color);
+    }
+  }
+
+  Future<void> _confirmDeleteGroup(BuildContext context, String name) async {
+    final assignedCount = widget.controller.cards
+        .where((c) => c.customGroup == name)
+        .length;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usunąć grupę?'),
+        content: Text(
+          assignedCount > 0
+              ? 'Grupa „$name” zostanie usunięta. Z $assignedCount kart zostanie zdjęta etykieta tej grupy (same karty pozostaną w portfelu).'
+              : 'Usunąć grupę „$name”?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Usuń'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await widget.controller.deleteGroup(name);
     }
   }
 }

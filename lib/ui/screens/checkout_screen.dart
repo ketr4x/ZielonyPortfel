@@ -47,6 +47,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   int _currentIndex = 0;
   List<int>? _fixedDeckIds;
   final Set<int> _markedStepIndices = {};
+  bool? _lastMaxBrightness;
 
   @override
   void initState() {
@@ -63,27 +64,48 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       if (idx >= 0) _currentIndex = idx;
     }
     _pageController = PageController(initialPage: _currentIndex);
+    widget.controller.addListener(_onControllerChanged);
     _syncScreenMode();
   }
 
   @override
   void didUpdateWidget(covariant CheckoutScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isActiveTab != widget.isActiveTab) {
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    if (oldWidget.isActiveTab != widget.isActiveTab ||
+        oldWidget.controller != widget.controller) {
+      _syncScreenMode();
+    }
+  }
+
+  void _onControllerChanged() {
+    final maxBrightness = widget.controller.settings.checkoutMaxBrightness;
+    if (_lastMaxBrightness != maxBrightness) {
       _syncScreenMode();
     }
   }
 
   void _syncScreenMode() {
-    NativeBridge.setCheckoutScreenMode(
+    final maxBrightness = widget.controller.settings.checkoutMaxBrightness;
+    _lastMaxBrightness = maxBrightness;
+    NativeBridge.syncCheckoutScreenToken(
+      token: this,
       enabled: widget.isActiveTab,
-      maxBrightness: widget.controller.settings.checkoutMaxBrightness,
+      maxBrightness: maxBrightness,
     );
   }
 
   @override
   void dispose() {
-    NativeBridge.setCheckoutScreenMode(enabled: false, maxBrightness: false);
+    widget.controller.removeListener(_onControllerChanged);
+    NativeBridge.syncCheckoutScreenToken(
+      token: this,
+      enabled: false,
+      maxBrightness: false,
+    );
     _pageController.dispose();
     super.dispose();
   }
@@ -118,6 +140,41 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     setState(() => _currentIndex = newIndex);
   }
 
+  void _advanceAfterMark({
+    required GiftCard card,
+    required int stepIndex,
+    required CardSpendStep? plannedStep,
+  }) {
+    final nextDeck = _resolveDeck();
+    final stillAtIndex =
+        stepIndex < nextDeck.length && nextDeck[stepIndex].id == card.id;
+
+    if (plannedStep != null || stillAtIndex) {
+      setState(() => _markedStepIndices.add(stepIndex));
+      if (stepIndex + 1 < nextDeck.length) {
+        _pageController.nextPage(
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return;
+    }
+
+    // Card was removed from the dynamic active deck (e.g. voucher or 0,00 zł card):
+    // the next card has already shifted into `stepIndex`, so do NOT skip it!
+    if (nextDeck.isNotEmpty) {
+      final clamped = stepIndex.clamp(0, nextDeck.length - 1);
+      if (_currentIndex != clamped) {
+        setState(() => _currentIndex = clamped);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _pageController.hasClients) {
+            _pageController.jumpToPage(clamped);
+          }
+        });
+      }
+    }
+  }
+
   Future<void> _markUsedAndAdvance(
     GiftCard card,
     int stepIndex,
@@ -136,7 +193,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
       await widget.controller.markVoucherUsed(card.id!);
       if (!mounted) return;
-      setState(() => _markedStepIndices.add(stepIndex));
+      _advanceAfterMark(
+        card: card,
+        stepIndex: stepIndex,
+        plannedStep: plannedStep,
+      );
 
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -162,13 +223,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             ),
           ),
         );
-
-      if (stepIndex + 1 < deckLength) {
-        _pageController.nextPage(
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-        );
-      }
       return;
     }
 
@@ -193,7 +247,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       estimatedRemainingGrosze: estimatedRemaining,
     );
     if (!mounted) return;
-    setState(() => _markedStepIndices.add(stepIndex));
+    _advanceAfterMark(
+      card: card,
+      stepIndex: stepIndex,
+      plannedStep: plannedStep,
+    );
 
     final message = estimatedRemaining != null
         ? 'Szacowane saldo: ~${AppFormatters.grosze(estimatedRemaining)} (do odświeżenia).'
@@ -222,13 +280,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           ),
         ),
       );
-
-    if (stepIndex + 1 < deckLength) {
-      _pageController.nextPage(
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
-      );
-    }
   }
 
   Future<({int? estimatedRemainingGrosze})?> _showManualSpendEstimateSheet(
@@ -1278,7 +1329,7 @@ class _CheckoutCardPage extends StatelessWidget {
                             if (card.isVoucher) ...[
                               const SizedBox(height: 6),
                               const Text(
-                                'Bon jednorazowy • Poinformuj sprzedawcę przed płatnością',
+                                'Bon jednorazowy • bez reszty',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 11,
@@ -1316,20 +1367,20 @@ class _CheckoutCardPage extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            card.isVoucher
-                                ? 'Nie działa w Żabka Nano'
-                                : 'Sprawdzono: ${AppFormatters.date(card.lastCheckedAt, fallback: 'brak')}',
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.right,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.black45,
+                        if (!card.isVoucher) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'Sprawdzono: ${AppFormatters.date(card.lastCheckedAt, fallback: 'brak')}',
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.black45,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                     if (card.notes != null && card.notes!.isNotEmpty) ...[
@@ -1342,20 +1393,6 @@ class _CheckoutCardPage extends StatelessWidget {
                             fontSize: 13,
                             color: Colors.black87,
                           ),
-                        ),
-                      ),
-                    ],
-                    if (card.redeemInstruction != null &&
-                        card.redeemInstruction!.isNotEmpty &&
-                        (!card.isVoucher ||
-                            card.redeemInstruction !=
-                                PromoProductCatalog.defaultVoucherRedeemRules)) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        card.redeemInstruction!,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.black54,
                         ),
                       ),
                     ],

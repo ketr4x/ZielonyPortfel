@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/promo_product_catalog.dart';
 import '../theme/app_theme.dart';
+import '../widgets/formatters.dart';
 
 class ProductCatalogScreen extends StatefulWidget {
   const ProductCatalogScreen({
@@ -21,6 +22,7 @@ class ProductCatalogScreen extends StatefulWidget {
 }
 
 class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
   PromoCatalogId? _selectedCatalog;
   String? _selectedCategory;
   String _query = '';
@@ -29,6 +31,12 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
   void initState() {
     super.initState();
     _selectedCatalog = widget.initialCatalog;
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   List<({PromoCatalogId catalog, PromoProductItem item})> _filteredEntries() {
@@ -101,10 +109,21 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 TextField(
+                  controller: _searchCtrl,
                   onChanged: (v) => setState(() => _query = v),
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
                     hintText: 'Szukaj produktu, marki lub EAN...',
+                    suffixIcon: _query.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Wyczyść wyszukiwanie',
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                          )
+                        : null,
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -233,12 +252,42 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
                                   ));
                                 }
                               : null,
-                          title: Text(
-                            item.name,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14,
-                            ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                              if (item.nominalGrosze != null) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.subtleSurface,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    AppFormatters.grosze(item.nominalGrosze!),
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: colors.accentText,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(top: 4),

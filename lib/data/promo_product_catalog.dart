@@ -107,7 +107,26 @@ class PromoProductCatalog {
   static const String zabkaVouchersTermsUrl =
       'https://www.zabka.pl/wygodne-uslugi/bony-towarowe-zabka';
   static const String defaultVoucherRedeemRules =
-      'Bon do jednorazowego wykorzystania. Poinformuj sprzedawcę przed płatnością. Gdy wartość zakupu przekracza nominał, dopłać różnicę gotówką lub kartą; gdy jest niższa, reszta nie jest wydawana. Nie działa w Żabka Nano i sklepie mobilnym Żabka.';
+      'Bon do jednorazowego wykorzystania. Gdy wartość zakupu przekracza nominał, dopłać różnicę gotówką lub kartą; gdy jest niższa, reszta nie jest wydawana.';
+
+  static const Set<String> _legacyDefaultVoucherRedeemRules = {
+    'Bon do jednorazowego wykorzystania. Poinformuj sprzedawcę przed płatnością. Gdy wartość zakupu przekracza nominał, dopłać różnicę gotówką lub kartą; gdy jest niższa, reszta nie jest wydawana.',
+    'Bon do jednorazowego wykorzystania. Poinformuj sprzedawcę przed płatnością. Gdy wartość zakupu przekracza nominał, dopłać różnicę gotówką lub kartą; gdy jest niższa, reszta nie jest wydawana. Nie działa w Żabka Nano i sklepie mobilnym Żabka.',
+  };
+
+  static bool isDefaultVoucherRedeemRules(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return true;
+    return trimmed == defaultVoucherRedeemRules ||
+        _legacyDefaultVoucherRedeemRules.contains(trimmed);
+  }
+
+  static String displayVoucherRedeemRules(String? raw) {
+    if (isDefaultVoucherRedeemRules(raw)) {
+      return defaultVoucherRedeemRules;
+    }
+    return raw!.trim();
+  }
 
   /// Resolves which promotional product catalog applies to a given [GiftCard].
   static PromoCatalogId? resolveForCard(GiftCard card) {

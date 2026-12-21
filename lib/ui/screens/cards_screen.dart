@@ -407,8 +407,20 @@ class _CardsScreenState extends State<CardsScreen> {
             );
         final allSelectedArchived =
             selectedCards.isNotEmpty && selectedCards.every((c) => c.isArchived);
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final wideTileExtent = (118.0 * textScale.clamp(1.0, 1.4));
 
-        return Scaffold(
+        return PopScope(
+          canPop: !_selectionMode && !_searchExpanded,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (_selectionMode) {
+              _exitSelectionMode();
+            } else if (_searchExpanded) {
+              _closeSearch();
+            }
+          },
+          child: Scaffold(
           appBar: _buildAppBar(
             context,
             selectedCards: selectedCards,
@@ -606,20 +618,45 @@ class _CardsScreenState extends State<CardsScreen> {
                                       if (unknownCount > 0 ||
                                           refreshCount > 0) ...[
                                         const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Text(
-                                            [
-                                              if (unknownCount > 0)
-                                                '$unknownCount nieznane',
-                                              if (refreshCount > 0)
-                                                '$refreshCount do odśw.',
-                                            ].join(' • '),
-                                            style: const TextStyle(
-                                              color: Colors.white70,
-                                              fontSize: 11,
+                                        Flexible(
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              onTap: () =>
+                                                  _openBalanceRefreshMenu(
+                                                context,
+                                              ),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.14),
+                                                  borderRadius:
+                                                      BorderRadius.circular(14),
+                                                ),
+                                                child: Text(
+                                                  [
+                                                    if (unknownCount > 0)
+                                                      '$unknownCount nieznane',
+                                                    if (refreshCount > 0)
+                                                      '$refreshCount do odśw.',
+                                                  ].join(' • '),
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ),
                                             ),
-                                            overflow: TextOverflow.ellipsis,
-                                            textAlign: TextAlign.right,
                                           ),
                                         ),
                                       ],
@@ -778,6 +815,9 @@ class _CardsScreenState extends State<CardsScreen> {
                                     selected: selected,
                                     onSelected: (_) {
                                       HapticFeedback.selectionClick();
+                                      if (_selectionMode) {
+                                        _exitSelectionMode();
+                                      }
                                       controller.setFilterMode(mode);
                                     },
                                   ),
@@ -893,17 +933,25 @@ class _CardsScreenState extends State<CardsScreen> {
                                               ),
                                             )
                                             .toList(),
-                                        child: Padding(
+                                        child: Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 8,
-                                            vertical: 6,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: colors.subtleSurface,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: colors.border,
+                                            ),
                                           ),
                                           child: Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
                                               Icon(
                                                 Icons.sort,
-                                                size: 17,
+                                                size: 16,
                                                 color: colors.accentText,
                                               ),
                                               const SizedBox(width: 4),
@@ -917,7 +965,7 @@ class _CardsScreenState extends State<CardsScreen> {
                                               ),
                                               Icon(
                                                 Icons.arrow_drop_down,
-                                                size: 18,
+                                                size: 17,
                                                 color: colors.accentText,
                                               ),
                                             ],
@@ -1012,11 +1060,11 @@ class _CardsScreenState extends State<CardsScreen> {
                               sliver: isWide
                                   ? SliverGrid.builder(
                                       gridDelegate:
-                                          const SliverGridDelegateWithFixedCrossAxisCount(
+                                          SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: 2,
                                         mainAxisSpacing: 10,
                                         crossAxisSpacing: 10,
-                                        mainAxisExtent: 104,
+                                        mainAxisExtent: wideTileExtent,
                                       ),
                                       itemCount: entry.value.length,
                                       itemBuilder: (context, index) =>
@@ -1054,6 +1102,7 @@ class _CardsScreenState extends State<CardsScreen> {
                     ],
                   ),
                 ),
+          ),
         );
       },
     );
@@ -1436,7 +1485,16 @@ class _ExpiringSoonBanner extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              'Najbliższy termin: ${AppFormatters.date(soonest.expiresAt)} (≤ 14 dni)',
+              () {
+                final days = soonest.daysUntilExpiry;
+                final urgency = switch (days) {
+                  0 => 'dzisiaj!',
+                  1 => 'jutro',
+                  int d when d > 1 => 'za $d dni',
+                  _ => '≤ 14 dni',
+                };
+                return 'Najbliższy termin: ${AppFormatters.date(soonest.expiresAt)} ($urgency)';
+              }(),
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1821,8 +1879,19 @@ class _GiftCardTile extends StatelessWidget {
                                       ),
                                     if (card.expiresAt != null)
                                       _MicroBadge(
-                                        label:
-                                            'Do ${AppFormatters.date(card.expiresAt)}',
+                                        label: () {
+                                          final days = card.daysUntilExpiry;
+                                          if (card.isExpired) {
+                                            return 'Wygasła (${AppFormatters.date(card.expiresAt)})';
+                                          }
+                                          if (days == 0) {
+                                            return 'Wygasa dzisiaj!';
+                                          }
+                                          if (days == 1) {
+                                            return 'Wygasa jutro';
+                                          }
+                                          return 'Do ${AppFormatters.date(card.expiresAt)}';
+                                        }(),
                                         textColor: card.isExpired
                                             ? colors.dangerText
                                             : (card.isExpiringSoon

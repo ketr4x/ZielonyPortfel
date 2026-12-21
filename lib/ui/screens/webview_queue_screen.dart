@@ -519,6 +519,7 @@ class _WebViewQueueScreenState extends State<WebViewQueueScreen> {
           '30.09.2027',
     );
     String? codeError;
+    var saving = false;
 
     final savedResult = await showDialog<bool>(
       context: context,
@@ -618,33 +619,38 @@ class _WebViewQueueScreenState extends State<WebViewQueueScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
               child: const Text('Anuluj'),
             ),
             FilledButton(
-              onPressed: () async {
-                final cleaned = GiftCard.normalizeIdentifier(
-                  codeCtrl.text,
-                  CardKind.voucher,
-                );
-                if (cleaned.length < 4) {
-                  setDialogState(
-                    () => codeError = 'Wpisz kod bonu (min. 4 znaki).',
-                  );
-                  return;
-                }
-                await widget.controller.savePepsiRedeemedVoucher(
-                  promoCodeId: promo?.id,
-                  promoCodeText: promo?.code,
-                  voucherCode: cleaned,
-                  valueGrosze:
-                      ZabkaHtmlParser.parseAmountToGrosze(valueCtrl.text) ??
-                          1000,
-                  expiresAtRaw: expiryCtrl.text.trim(),
-                );
-                if (ctx.mounted) Navigator.of(ctx).pop(true);
-              },
-              child: const Text('Zapisz i dalej'),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final cleaned = GiftCard.normalizeIdentifier(
+                        codeCtrl.text,
+                        CardKind.voucher,
+                      );
+                      if (cleaned.length < 4) {
+                        setDialogState(
+                          () => codeError = 'Wpisz kod bonu (min. 4 znaki).',
+                        );
+                        return;
+                      }
+                      setDialogState(() => saving = true);
+                      await widget.controller.savePepsiRedeemedVoucher(
+                        promoCodeId: promo?.id,
+                        promoCodeText: promo?.code,
+                        voucherCode: cleaned,
+                        valueGrosze:
+                            ZabkaHtmlParser.parseAmountToGrosze(
+                              valueCtrl.text,
+                            ) ??
+                                1000,
+                        expiresAtRaw: expiryCtrl.text.trim(),
+                      );
+                      if (ctx.mounted) Navigator.of(ctx).pop(true);
+                    },
+              child: Text(saving ? 'Zapisywanie...' : 'Zapisz i dalej'),
             ),
           ],
         ),

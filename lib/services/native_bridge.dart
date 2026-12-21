@@ -65,6 +65,30 @@ class NativeBridge {
     }
   }
 
+  static final Map<Object, bool> _activeCheckoutTokens = {};
+
+  /// Reference-counted checkout screen mode so nested/pushed CheckoutScreen routes
+  /// never clobber keep-screen-on / max-brightness for an underlying active checkout screen.
+  static Future<void> syncCheckoutScreenToken({
+    required Object token,
+    required bool enabled,
+    required bool maxBrightness,
+  }) async {
+    if (enabled) {
+      _activeCheckoutTokens[token] = maxBrightness;
+    } else {
+      _activeCheckoutTokens.remove(token);
+    }
+
+    final anyActive = _activeCheckoutTokens.isNotEmpty;
+    final wantsMaxBrightness =
+        anyActive && _activeCheckoutTokens.values.any((v) => v);
+    await setCheckoutScreenMode(
+      enabled: anyActive,
+      maxBrightness: wantsMaxBrightness,
+    );
+  }
+
   static Future<void> setCheckoutScreenMode({
     required bool enabled,
     required bool maxBrightness,

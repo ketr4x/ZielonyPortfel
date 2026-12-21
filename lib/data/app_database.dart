@@ -728,7 +728,8 @@ class AppDatabase implements WalletRepository {
         } else {
           final existing = PromoCode.fromDbMap(existingRows.first);
           promoIdByCode[promo.code.trim()] = existing.id!;
-          final shouldUpdate = promo.updatedAt.isAfter(existing.updatedAt) ||
+          final incomingIsNewer = promo.updatedAt.isAfter(existing.updatedAt);
+          final shouldUpdate = incomingIsNewer ||
               (existing.accessPin == null && promo.accessPin != null) ||
               (existing.status != PromoCodeStatus.redeemed &&
                   promo.status == PromoCodeStatus.redeemed);
@@ -737,22 +738,23 @@ class AppDatabase implements WalletRepository {
               ...existing.failedCampaigns,
               ...promo.failedCampaigns,
             };
-            final resolvedStatus = existing.status == PromoCodeStatus.redeemed
+            final resolvedStatus = existing.status == PromoCodeStatus.redeemed ||
+                    promo.status == PromoCodeStatus.redeemed
                 ? PromoCodeStatus.redeemed
                 : (PromoCampaign.activeRedeemCampaigns
                         .every(mergedFailed.contains)
                     ? PromoCodeStatus.exhausted
-                    : promo.status);
+                    : (incomingIsNewer ? promo.status : existing.status));
             final merged = existing.copyWith(
               accessPin: existing.accessPin ?? promo.accessPin,
               status: resolvedStatus,
               failedCampaigns: mergedFailed,
               redeemedAt: existing.redeemedAt ?? promo.redeemedAt,
-              lastError: promo.lastError,
+              lastError: incomingIsNewer ? promo.lastError : existing.lastError,
+              clearLastError: incomingIsNewer && promo.lastError == null,
               notes: existing.notes ?? promo.notes,
-              updatedAt: promo.updatedAt.isAfter(existing.updatedAt)
-                  ? promo.updatedAt
-                  : existing.updatedAt,
+              updatedAt:
+                  incomingIsNewer ? promo.updatedAt : existing.updatedAt,
             );
             await txn.update(
               'promo_codes',
@@ -823,6 +825,13 @@ class AppDatabase implements WalletRepository {
                   : (incomingNewerCheck
                       ? (card.balanceGrosze ?? existing.balanceGrosze)
                       : (existing.balanceGrosze ?? card.balanceGrosze)),
+              balanceIsEstimated: resolvedKind == CardKind.voucher
+                  ? false
+                  : (incomingNewerCheck
+                      ? card.balanceIsEstimated
+                      : (incomingNewerUpdate && card.balanceGrosze != null
+                          ? card.balanceIsEstimated
+                          : existing.balanceIsEstimated)),
               expiresAt: card.expiresAt ?? existing.expiresAt,
               expiresAtRaw: card.expiresAtRaw ?? existing.expiresAtRaw,
               lastCheckedAt: incomingNewerCheck
@@ -833,6 +842,9 @@ class AppDatabase implements WalletRepository {
                   : (incomingNewerUpdate
                       ? card.needsRefresh
                       : existing.needsRefresh),
+              markedUsedAt: incomingNewerUpdate
+                  ? (card.markedUsedAt ?? existing.markedUsedAt)
+                  : (existing.markedUsedAt ?? card.markedUsedAt),
               isArchived: incomingNewerUpdate
                   ? card.isArchived
                   : existing.isArchived,
